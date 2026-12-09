@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "JRAチケット 確認チェック",
+  "version": "1.1.0",
+  "description": "JRAチケットの対象ページで、指定の確認欄にチェックを入れて「次へ進む」をクリックします。",
+  "content_scripts": [
+    {
+      "matches": ["https://jra-tickets.jp/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
