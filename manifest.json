@@ -1,13 +1,23 @@
 {
   "manifest_version": 3,
   "name": "JRAチケット 確認チェック",
-  "version": "1.2.1",
-  "description": "JRAチケットの対象ページで、指定の確認欄にチェックを入れて「次へ進む」をクリックし、空席のない座席行を非表示にします。",
+  "version": "1.3.0",
+  "minimum_chrome_version": "106",
+  "description": "JRAチケットの確認欄と「次へ進む」の自動操作、空席のない座席行の非表示、指定イベントの指定席・残席発売の監視を行います。",
+  "permissions": ["activeTab", "storage", "notifications"],
+  "icons": { "128": "ticket.png" },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "JRAチケット 残席監視",
+    "default_popup": "popup.html"
+  },
   "content_scripts": [
     {
       "matches": ["https://jra-tickets.jp/*"],
       "css": ["seats.css"],
-      "js": ["content.js"],
+      "js": ["settings.js", "content.js", "schedule.js", "monitor.js"],
       "run_at": "document_idle"
     }
   ]

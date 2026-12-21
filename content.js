@@ -1,13 +1,15 @@
-(() => {
+const setConfirmationEnabled = (() => {
   const checkboxSelector = 'input[type="checkbox"][x-model="confirmed"][autocomplete="off"]:enabled';
   const nextButtonSelector = 'p#js_close_btn.btn_03[x-bind="nextButton"]';
   const popupSelector = '[x-bind="popup"], .page_popup, [x-data="confirmPopup"], dialog, [role="dialog"]';
   const handledInputs = new WeakSet();
   const advanced = new WeakSet();
+  let enabled = false;
   let scheduled = false;
 
   function checkConfirmedInputs() {
     scheduled = false;
+    if (!enabled) return;
     const inputs = document.querySelectorAll(checkboxSelector);
     for (const input of inputs) {
       const popup = input.closest(popupSelector);
@@ -40,7 +42,7 @@
   }
 
   function scheduleCheck() {
-    if (scheduled) return;
+    if (!enabled || scheduled) return;
     scheduled = true;
     requestAnimationFrame(checkConfirmedInputs);
   }
@@ -58,5 +60,9 @@
   });
   // ラジオボタンで座席のポップアップを開く場合、属性の変更は発生しない。
   document.addEventListener("change", scheduleCheck, true);
-  scheduleCheck();
+  // 監視の有無を確認するまで、遷移直後の画面でも自動操作しない。
+  return value => {
+    enabled = value;
+    if (enabled) scheduleCheck();
+  };
 })();
