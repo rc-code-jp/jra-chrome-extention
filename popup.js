@@ -104,9 +104,9 @@ function sendTestNotification() {
     return finish("通知機能が使えません。chrome://extensions でこの拡張機能を再読み込みしてください。");
   }
 
-  // 監視状態には触れず、繰り返し送信してもテスト通知だけを置き換える。
+  // 前のテスト通知を上書きしないように、送信ごとに新しいIDを使う。
   try {
-    chrome.notifications.create("test-notification", {
+    chrome.notifications.create(`test-notification-${crypto.randomUUID()}`, {
       type: "basic",
       silent: false,
       iconUrl: chrome.runtime.getURL("ticket.png"),
