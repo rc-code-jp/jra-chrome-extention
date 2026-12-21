@@ -48,6 +48,13 @@ async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
     await chrome.storage.local.remove("manualGuard");
     return { ok: true };
   }
+  if (type === "stop" && manualGuard && manualGuard === id) {
+    const pending = Object.entries(states).find(([, item]) => item.id === id && item.seat);
+    if (pending) {
+      await cancelSeat(Number(pending[0]), pending[1]);
+      return { ok: true };
+    }
+  }
   if (manualGuard || (id ?? null) !== (state?.id ?? null)) {
     return { error: "状態が変わりました。表示を確認してください。" };
   }
@@ -87,12 +94,66 @@ async function clickOnce(tabId, documentId, state) {
     type: "click", token, expiresAt: Date.now() + CLICK_TIMEOUT_MS
   }, documentId);
   if (result?.clicked) {
-    await finish(tabId, id, "done", "指定席の「残席発売」を1回クリックしました。以降は手動で操作してください。");
+    const reception = receptionFromUrl(result.href, eventId);
+    const seat = reception && !interrupted(id) ? {
+      step: "open", eventId, reception, sourceDocumentId: documentId, expiresAt: Date.now() + SEAT_TRANSITION_TIMEOUT_MS
+    } : null;
+    await finish(tabId, id, "done", "指定席の「残席発売」をクリックしました。注意事項が出たら確認し、「次へ進む」を押してください。", seat);
   } else if (result?.error) {
     await finish(tabId, id, "error", result.error);
   } else {
     await finish(tabId, id, "unknown", unknownResult);
   }
+}
+
+async function openSeatOnce(tabId, state, sender, navigate) {
+  const seat = state.seat;
+  // 次の文書に渡す前に権限を消費する。応答喪失や再読み込みでも再送しない。
+  const consumed = { ...state, seat: null };
+  await save(tabId, consumed);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (interrupted(state.id) || !canOpenSeat(seat, sender, navigate, Date.now()) ||
+      tab?.url !== sender.url || tab.pendingUrl || tab.discarded) {
+    return cancelSeat(tabId, state);
+  }
+  const amount = {
+    step: "amount", eventId: seat.eventId, reception: seat.reception, documentId: sender.documentId,
+    token: crypto.randomUUID(), expiresAt: Date.now() + SEAT_AMOUNT_TIMEOUT_MS
+  };
+  const result = await sendToTab(tabId, {
+    type: "openSeat", amount,
+    seat: { ...seat, expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS) }
+  }, sender.documentId);
+  if (result?.clicked && result.waiting) {
+    const next = { ...state, seat: { ...amount, name: result.name } };
+    if (interrupted(state.id)) return cancelSeat(tabId, next);
+    return save(tabId, { ...next, message: state.message + ` 「${result.name}」を開きました。` });
+  }
+  const outcome = result?.clicked
+    ? `「${result.name}」に「1席」が見つからないため、席数を選択せず終了しました。`
+    : result?.error || "おまかせ席選択の結果を確認できません。再試行しません。";
+  await save(tabId, { ...consumed, message: state.message + " " + outcome });
+}
+
+async function selectAmountOnce(tabId, state, sender) {
+  const seat = state.seat;
+  const unknown = "「1席」のクリック結果を確認できません。再試行せず、画面を確認してください。";
+  // 遷移で応答が失われても再度送信しない。確認操作の保護は維持する。
+  await save(tabId, { id: state.id, phase: "unknown", message: unknown });
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (interrupted(state.id) || tab?.url !== sender.url || tab.pendingUrl || tab.discarded ||
+      Date.now() >= seat.expiresAt) return cancelSeat(tabId, state);
+  const result = await sendToTab(tabId, {
+    type: "clickAmount", token: seat.token,
+    expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)
+  }, sender.documentId);
+  if (result?.error) return cancelSeat(tabId, state);
+  const final = {
+    id: state.id, phase: result?.clicked ? "amountClicked" : "unknown",
+    message: result?.clicked ? `「${seat.name}」の「1席」をクリックしました。以降は手動で操作してください。` : unknown
+  };
+  await save(tabId, final);
+  notify(tabId, final, "amount");
 }
 
 async function handle(message, sender, popup) {
@@ -103,12 +164,26 @@ async function handle(message, sender, popup) {
   const { id: tabId, openerTabId } = sender.tab;
   const { states, manualGuard } = context;
   const state = states[tabId];
-  if (manualGuard) return { manual: true };
   if (message.type === "logout") {
     for (const [key, item] of Object.entries(states)) {
       if (isMonitoring(item)) await fail(Number(key), "ログアウト操作を検出したため停止しました。");
+      if (item.seat) await cancelSeat(Number(key), item);
     }
     return;
+  }
+  if (manualGuard) {
+    if (state?.seat && state.id === manualGuard) {
+      const seat = state.seat;
+      if (message.type === "ready" && seat.step === "open") {
+        await openSeatOnce(tabId, state, sender, message.navigate);
+      } else if (message.type === "ready" && seat.documentId !== sender.documentId) {
+        await cancelSeat(tabId, state);
+      } else if (canSelectAmount(seat, sender, message.token, Date.now())) {
+        if (message.type === "amountCancel") await cancelSeat(tabId, state);
+        if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
+      }
+    }
+    return { manual: true };
   }
   if (message.type === "ready") {
     if (!state && states[openerTabId]) {
@@ -139,6 +214,9 @@ async function handle(message, sender, popup) {
   }
   const current = { ...state, documentId: sender.documentId };
   switch (message.type) {
+    case "notice":
+      // 更新画面のお知らせの各操作直前にも停止・移動・ログアウトを確認する。
+      return { ok: !interrupted(state.id) };
     case "wait":
       await save(tabId, { ...current, phase: "waiting", message: message.reason });
       return { ok: !interrupted(state.id) };
@@ -153,7 +231,7 @@ async function handle(message, sender, popup) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const popup = sender.url === chrome.runtime.getURL("popup.html");
-  const stop = popup && message.type === "stop" && message.id;
+  const stop = popup && ["stop", "reset"].includes(message.type) && message.id;
   const logout = !popup && message.type === "logout" && sender.frameId === 0;
   if (stop) stopping.add(stop);
   if (logout) logoutPending++;
@@ -170,6 +248,9 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (!change.url && change.status !== "complete" && !change.discarded) return;
   enqueue(async () => {
     const state = (await storage.get(String(tabId)))[tabId];
+    if (state?.seat && (change.discarded || !isSeatDestination(state.seat, tab.url))) {
+      return cancelSeat(tabId, state);
+    }
     if (!isMonitoring(state)) return;
     if (change.discarded || eventIdFromUrl(tab.url) !== state.eventId) {
       await fail(tabId, "対象ページを離れたか、タブが破棄されました。");

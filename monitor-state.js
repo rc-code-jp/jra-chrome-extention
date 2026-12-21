@@ -12,7 +12,7 @@ function checking(eventId, id = crypto.randomUUID(), documentId) {
 async function save(tabId, state) {
   if (isMonitoring(state)) state.expiresAt = Date.now() + MONITOR_TIMEOUT_MS;
   await storage.set({ [tabId]: state });
-  const text = isMonitoring(state) ? "ON" : state.phase === "done" ? "済" : "!";
+  const text = isMonitoring(state) ? "ON" : ["done", "amountClicked"].includes(state.phase) ? "済" : "!";
   await chrome.action.setBadgeText({ tabId, text }).catch(() => {});
 }
 
@@ -29,7 +29,7 @@ async function fail(tabId, message) {
   }
 }
 
-function notify(tabId, state) {
+function notify(tabId, state, step = "entry") {
   // 通知の応答を待って停止・別タブの初期化を遅らせない。古い通知で新しい状態を上書きしない。
   function failed() {
     enqueue(async () => {
@@ -40,10 +40,10 @@ function notify(tabId, state) {
     });
   }
   try {
-    chrome.notifications.create(state.id, {
+    chrome.notifications.create(`${state.id}-${step}`, {
       type: "basic",
       iconUrl: chrome.runtime.getURL("ticket.png"),
-      title: "JRAチケット｜残席監視を終了しました",
+      title: step === "amount" ? "JRAチケット｜席数選択の結果" : "JRAチケット｜残席監視を終了しました",
       message: state.message
     }, () => {
       if (chrome.runtime.lastError) failed();
@@ -53,10 +53,19 @@ function notify(tabId, state) {
   }
 }
 
-async function finish(tabId, id, phase, message) {
+async function finish(tabId, id, phase, message, seat) {
   const state = { id, phase, message };
+  if (seat) state.seat = seat;
   await save(tabId, state);
   notify(tabId, state);
+}
+
+function cancelSeat(tabId, state) {
+  if (state.seat?.step === "amount") {
+    chrome.tabs.sendMessage(tabId, { type: "cancelAmount" }, { documentId: state.seat.documentId }).catch(() => {});
+    return save(tabId, { ...state, seat: null, message: "「1席」の自動クリックを中止しました。以降は手動で操作してください。" });
+  }
+  return save(tabId, { ...state, seat: null, message: state.message + " おまかせ席選択を中止しました。" });
 }
 
 // ワーカーが処理途中で終了しても、次のメッセージで状態を照合する。
@@ -66,9 +75,12 @@ async function snapshot() {
     storage.get(null), chrome.storage.local.get("manualGuard")
   ]);
   for (const [key, state] of Object.entries(states)) {
-    if (!isMonitoring(state)) continue;
     const tabId = Number(key);
-    if (manualGuard === state.id) {
+    if (state.seat && state.seat.expiresAt <= Date.now()) {
+      await cancelSeat(tabId, state);
+    } else if (!isMonitoring(state)) {
+      continue;
+    } else if (manualGuard === state.id) {
       await finish(tabId, state.id, "unknown", unknownResult);
     } else if (state.expiresAt <= Date.now()) {
       await fail(tabId, "監視の応答が途切れたため停止しました。画面を確認してください。");

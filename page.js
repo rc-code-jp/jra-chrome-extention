@@ -1,0 +1,54 @@
+const jraPage = (() => {
+  const normalize = text => text.normalize("NFKC").replace(/\s+/g, "");
+  const label = node => normalize(node.innerText ?? "");
+  const only = (root, selector) => {
+    const matches = root.querySelectorAll(selector);
+    return matches.length === 1 ? matches[0] : null;
+  };
+
+  function visible(node) {
+    if (!node || node.closest('[hidden], [aria-hidden="true" i]')) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 &&
+      node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+
+  function loggedIn(page) {
+    if (/ログアウト(しました|されました)|再(度)?ログイン|ログイン(して(ください|下さい)|が必要|画面|の有効期限|状態(が|を)(解除|終了))|セッション(が|の)?(切れ|終了|タイムアウト|有効期限)|タイムアウトしました/.test(page)) {
+      return false;
+    }
+    const controls = document.querySelectorAll(
+      'a, button, [role="button"], input[type="button"], input[type="submit"], input[type="password"], [onclick], header :is(p, span, li)'
+    );
+    let logout = false;
+    for (const control of controls) {
+      if (!visible(control)) continue;
+      if (control.type === "password") return false;
+      const text = control.matches('input[type="button"], input[type="submit"]')
+        ? normalize(control.value) : label(control);
+      if (/^(ログイン|ログインする|ログインはこちら)$/.test(text)) return false;
+      if (text === "ログアウト") logout = true;
+    }
+    // 座席一覧にはログイン表示がない場合もある。明示的なログアウトとは区別する。
+    return logout ? true : null;
+  }
+
+  function blocked(except) {
+    const dialogs = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .page_popup, .page_popup_inner, [x-bind="popup"]');
+    return !!document.querySelector("#mouse-cursor.page-wrapper") ||
+      [...dialogs].some(node => (!except || !node.contains(except)) && visible(node));
+  }
+
+  function disabled(node) {
+    const selector = '.btn_off, .disabled, .is-disabled, .aspNetDisabled, [inert], [disabled], [aria-disabled="true" i], [aria-busy="true" i]';
+    return !!node.closest(selector) || getComputedStyle(node).pointerEvents === "none";
+  }
+
+  function hitTest(node) {
+    const rect = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return node.contains(hit);
+  }
+
+  return { normalize, label, only, visible, loggedIn, blocked, disabled, hitTest };
+})();

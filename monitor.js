@@ -5,6 +5,8 @@
   let watch;
   let candidate;
   let guarded = false;
+  let allowSeat = false;
+  let userInteracted = false;
 
   function cancel() {
     clearTimeout(timer);
@@ -34,9 +36,29 @@
     report(state, "error", reason).catch(() => {});
   }
 
-  async function inspect(state, deadline) {
+  async function inspect(state, deadline, pendingNotice) {
     if (watch !== state) return;
     try {
+      const notice = eventNotice(state.eventId);
+      if (notice || (pendingNotice && jraPage.blocked())) {
+        // チェック後のボタン有効化と、クリック後の閉じるアニメーションを待つ。
+        const pending = pendingNotice ?? { ...notice, until: Date.now() + 5_000 };
+        const replaced = notice && (notice.root !== pending.root ||
+          notice.input !== pending.input || notice.button !== pending.button);
+        if (Date.now() >= pending.until || replaced) {
+          return interrupt(state, "お知らせを閉じられなかったため停止しました。");
+        }
+        if (notice?.action) {
+          const result = await report(state, "notice");
+          if (watch !== state) return;
+          if (!result?.ok || Date.now() >= pending.until) {
+            return interrupt(state, "お知らせの操作を中止しました。");
+          }
+          advanceEventNotice(state.eventId, notice);
+        }
+        timer = setTimeout(() => inspect(state, deadline, pending), 150);
+        return;
+      }
       const sale = inspectJraSale(state.eventId);
       if (sale.error) return interrupt(state, sale.error);
       if (sale.button) {
@@ -75,17 +97,17 @@
         sale.text !== expected.text || sale.onclick !== expected.onclick) {
       return { error: "クリック直前に画面が変わったため、操作を中止しました。" };
     }
-    const rect = sale.button.getBoundingClientRect();
-    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (!sale.button.contains(hit)) return { error: "ボタンに別の要素が重なっています。" };
+    if (!jraPage.hitTest(sale.button)) return { error: "ボタンに別の要素が重なっています。" };
     if (Date.now() >= expiresAt) return { error: "クリック許可の期限が切れました。" };
     sale.button.click();
-    return { clicked: true };
+    return { clicked: true, href: sale.href };
   }
 
   // ページがすぐ遷移しない手動クリックも、自動操作より優先する。
   function onUserAction(event) {
     if (!event.isTrusted || event.button === 2) return;
+    userInteracted = true;
+    seatAmount.userAction(event);
     const control = event.target.closest?.('a, button, [role="button"], [onclick], input[type="submit"], input[type="button"]');
     if (control && (control.innerText || control.value || "").replace(/\s+/g, "") === "ログアウト") {
       if (watch) cancel();
@@ -106,6 +128,10 @@
   }
   document.addEventListener("pointerdown", onUserAction, true);
   document.addEventListener("click", onUserAction, true);
+  document.addEventListener("keydown", event => {
+    if (event.isTrusted) userInteracted = true;
+    if (["Enter", " ", "Escape"].includes(event.key)) seatAmount.userAction(event);
+  }, true);
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     switch (message.type) {
@@ -120,28 +146,48 @@
         return respond({ ok: true });
       case "click":
         return respond(click(message));
+      case "openSeat": {
+        if (!allowSeat || userInteracted) return respond({ error: "手動操作を優先しました。" });
+        allowSeat = false;
+        setConfirmationEnabled(false);
+        const opened = seatSelection.openFirstSeat(message.seat);
+        if (!opened.clicked) return respond(opened);
+        const waiting = seatAmount.begin(opened, message.amount);
+        return respond({ clicked: true, name: opened.name, waiting });
+      }
+      case "clickAmount":
+        return respond(seatAmount.click(message));
+      case "cancelAmount":
+        seatAmount.cancel();
+        return respond({ ok: true });
     }
   });
 
   async function initialize(restored = false) {
     const current = ++generation;
     guarded = false;
-    const reload = !restored && performance.getEntriesByType("navigation")[0]?.type === "reload";
+    const navigation = performance.getEntriesByType("navigation")[0]?.type;
+    const reload = !restored && navigation === "reload";
+    const navigate = !restored && navigation === "navigate";
+    allowSeat = navigate;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await chrome.runtime.sendMessage({ type: "ready", reload }).catch(() => null);
+      const result = await chrome.runtime.sendMessage({ type: "ready", reload, navigate }).catch(() => null);
       if (current !== generation) return;
       if (typeof result?.manual === "boolean") {
+        allowSeat = false;
         initialized = true;
         if (result.watch) start(result.watch);
         else if (!result.manual && !guarded) setConfirmationEnabled(true);
         return;
       }
     }
+    allowSeat = false;
     cancel();
   }
 
   // 手動操作中は、別タブや復元された画面でも確認操作を再開しない。
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.manualGuard) seatAmount.cancel();
     if (area === "local" && changes.manualGuard?.newValue) {
       guarded = true;
       setConfirmationEnabled(false);
@@ -149,7 +195,9 @@
   });
   window.addEventListener("pagehide", () => {
     generation++;
+    allowSeat = false;
     initialized = false;
+    seatAmount.cancel();
     cancel();
   });
   window.addEventListener("pageshow", event => {

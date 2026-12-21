@@ -21,32 +21,43 @@ async function render() {
 
   const { state, elsewhere, protected: guarded } = result;
   const running = isMonitoring(state);
+  const pendingSeat = state?.seat;
+  const pendingAmount = pendingSeat?.step === "amount";
+  const canStop = running || !!pendingSeat;
   const eventId = eventIdFromUrl(tab.url);
   const ready = isTargetTab(tab, eventId);
   selection = { tabId: tab.id, id: state?.id, eventId };
   clearTimeout(refresh);
-  if (running) refresh = setTimeout(update, Math.max(100, state.expiresAt - Date.now() + 100));
+  if (canStop) {
+    const expiresAt = pendingSeat?.expiresAt ?? state.expiresAt;
+    refresh = setTimeout(update, Math.max(100, expiresAt - Date.now() + 100));
+  }
 
-  target.textContent = running || (!state && eventId) ? `対象イベント ${state?.eventId ?? eventId}` : "";
+  const targetId = pendingSeat?.eventId ?? state?.eventId ?? (!state && eventId);
+  target.textContent = targetId ? `対象イベント ${targetId}` : "";
   statusLabel.className = ["error", "unknown"].includes(state?.phase) ? "warning" : "";
-  statusLabel.textContent = running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
+  statusLabel.textContent = pendingAmount ? "「1席」の表示待ち" :
+    state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
+    running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
     state?.phase === "unknown" ? "クリック結果不明・監視終了" : guarded ? "手動操作中" : "停止中";
   message.textContent = state?.message ?? (ready
     ? "表示中のイベントで指定席の残席発売を監視できます。"
     : "ログイン後、対象イベントの発売スケジュールを開いてください。");
   if (elsewhere) message.textContent += " 別のタブで監視中です。停止はそのタブで行ってください。";
 
-  toggle.textContent = running ? "監視を停止" : "監視を開始";
-  toggle.classList.toggle("stop", running);
-  toggle.hidden = !!state && !running;
-  toggle.disabled = busy || (!running && (!ready || elsewhere || !!state));
-  toggle.dataset.action = running ? "stop" : "start";
-  reset.hidden = !state || running;
+  toggle.textContent = pendingAmount ? "「1席」の自動クリックを中止" :
+    pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
+  toggle.classList.toggle("stop", canStop);
+  toggle.hidden = !!state && !canStop;
+  toggle.disabled = busy || (!canStop && (!ready || elsewhere || !!state));
+  toggle.dataset.action = canStop ? "stop" : "start";
+  reset.hidden = !state || canStop;
   reset.disabled = busy;
   reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
   note.textContent = guarded
     ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
-    : state ? "このタブで確認欄と「次へ進む」を休止中です。停止・解除後は次の読み込みから通常に戻ります。"
+    : running ? "イベント詳細の指定席のお知らせだけ、自動で確認して「次へ進む」を押します。座席選択時の注意事項は手動で確認してください。"
+    : state ? "このタブで確認欄と「次へ進む」を休止中です。解除後は次の読み込みから通常に戻ります。"
     : instructions;
 }
 

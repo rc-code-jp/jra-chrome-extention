@@ -1,36 +1,5 @@
 const inspectJraSale = (() => {
-  const normalize = text => text.normalize("NFKC").replace(/\s+/g, "");
-  const label = node => normalize(node.innerText ?? "");
-  const only = (root, selector) => {
-    const matches = root.querySelectorAll(selector);
-    return matches.length === 1 ? matches[0] : null;
-  };
-
-  function visible(node) {
-    if (!node || node.closest('[hidden], [aria-hidden="true" i]')) return false;
-    const rect = node.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 &&
-      node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-  }
-
-  function loggedIn(page) {
-    if (/ログアウト(しました|されました)|再(度)?ログイン|ログイン(して(ください|下さい)|が必要|画面|の有効期限|状態(が|を)(解除|終了))|セッション(が|の)?(切れ|終了|タイムアウト|有効期限)|タイムアウトしました/.test(page)) {
-      return false;
-    }
-    const controls = document.querySelectorAll(
-      'a, button, [role="button"], input[type="button"], input[type="submit"], input[type="password"], [onclick], header :is(p, span, li)'
-    );
-    let logout = false;
-    for (const control of controls) {
-      if (!visible(control)) continue;
-      if (control.type === "password") return false;
-      const text = control.matches('input[type="button"], input[type="submit"]')
-        ? normalize(control.value) : label(control);
-      if (/^(ログイン|ログインする|ログインはこちら)$/.test(text)) return false;
-      if (text === "ログアウト") logout = true;
-    }
-    return logout;
-  }
+  const { label, only, visible, loggedIn, disabled, blocked } = jraPage;
 
   function isSeatSale(heading) {
     const type = only(heading, ":scope > span.type");
@@ -60,9 +29,7 @@ const inspectJraSale = (() => {
     }
     const page = label(document.body);
     if (!loggedIn(page)) return { error: "ログイン中の「ログアウト」表示を確認できません。" };
-    const dialogs = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .page_popup, [x-bind="popup"]');
-    if (!page.includes("発売スケジュール") || document.querySelector("#mouse-cursor.page-wrapper") ||
-        [...dialogs].some(visible)) {
+    if (!page.includes("発売スケジュール") || blocked()) {
       return { error: "発売スケジュールを確認できないか、別の画面が重なっています。" };
     }
     const button = getSaleButton();
@@ -70,8 +37,7 @@ const inspectJraSale = (() => {
     const text = label(button);
     if (text === "満席") return { wait: "満席です。約10秒ごとに更新します。" };
 
-    const disabled = '.btn_off, .disabled, .is-disabled, [inert], [disabled], [aria-disabled="true" i], [aria-busy="true" i]';
-    if (button.closest(disabled) || getComputedStyle(button).pointerEvents === "none") {
+    if (disabled(button)) {
       return { wait: "残席発売のボタンは無効です。約10秒ごとに更新します。" };
     }
     // 無効な「満席」にも onclick がある。文言・遷移先・動作をすべて確認する。

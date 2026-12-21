@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  eventIdFromUrl, isMonitoring, isTargetTab, acceptsReport, canResume, isVerifiedEntry
+  eventIdFromUrl, isMonitoring, isEventNotice, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
+  receptionFromUrl, canOpenSeat, canSelectAmount, isOneSeatLink, isEligibleSeat
 } = require("../policy.js");
 
 // 提供された受付中の例と、別日程のイベント。通信やブラウザ操作は行わない。
@@ -10,6 +11,25 @@ const otherId = "202611130000009039";
 const page = `https://jra-tickets.jp/EventDetail.aspx?event=${eventId}`;
 const href = new URL(`./SeatKindSelect.aspx?reception=0920&event=${eventId}`, page).href;
 const entry = { text: "受付中", href, onclick: "onClickLink()" };
+
+test("監視中は指定席の転売・譲渡禁止を案内する更新画面のお知らせだけを確認する", () => {
+  const notice = {
+    title: "お知らせ",
+    detail: "・日本中央競馬会の同意のない有償譲渡を禁止します。・指定席の転売・譲渡・不正購入は禁止されています。",
+    confirmation: "注意事項を確認しました",
+    next: "次へ進む"
+  };
+  assert.equal(isEventNotice(notice), true);
+  for (const change of [
+    { title: "申込内容の確認" },
+    { detail: "・近くに現金発売機はございませんので、UMACAのご利用をおすすめいたします。" },
+    { detail: "指定席の転売・譲渡・不正購入は禁止されています。" },
+    { confirmation: "購入内容を確認しました" },
+    { next: "購入を確定する" }
+  ]) {
+    assert.equal(isEventNotice({ ...notice, ...change }), false);
+  }
+});
 
 test("開始ページでイベントを決め、別日程では別のIDを使う", () => {
   assert.equal(eventIdFromUrl(page), eventId);
@@ -79,5 +99,79 @@ test("古い文書やトークン、更新中・停止後の検出報告を拒�
   for (const phase of ["done", "manual", "error", "unknown"]) {
     assert.equal(isMonitoring({ phase }), false);
     assert.equal(acceptsReport({ ...state, phase }, found, "doc"), false);
+  }
+});
+
+test("座席一覧は受付直後の新しい文書で、イベントと受付番号が一致する場合だけ許可する", () => {
+  const reception = receptionFromUrl(href, eventId);
+  assert.equal(reception, "0920");
+  const seat = { step: "open", eventId, reception, sourceDocumentId: "source", expiresAt: 30000 };
+  const sender = { url: href, documentId: "seats" };
+  assert.equal(canOpenSeat(seat, sender, true, 1000), true);
+  assert.equal(canOpenSeat(null, sender, true, 1000), false);
+  assert.equal(canOpenSeat(seat, sender, false, 1000), false);
+  assert.equal(canOpenSeat(seat, sender, true, 30000), false);
+  assert.equal(canOpenSeat(seat, { ...sender, documentId: "source" }, true, 1000), false);
+  for (const url of [href.replace("0920", "0921"), href.replace(eventId, otherId),
+    href + "&event=" + eventId, href.replace("SeatKindSelect", "SelectArea")]) {
+    assert.equal(canOpenSeat(seat, { ...sender, url }, true, 1000), false);
+  }
+});
+
+test("車椅子席の表記ゆれ、注意書きにだけ車椅子とある行、空席なしを除外する", () => {
+  for (const name of ["Ａ指定席車椅子（４階）", "プライベートシート（６階）車椅子",
+    "車 いす", "車イス", "車ｲｽ", "車\n椅 子", "♿専用席"]) {
+    assert.equal(isEligibleSeat(name, "", "seat_vacant"), false, name);
+  }
+  assert.equal(isEligibleSeat("指定席", "車椅子専用席について", "seat_few"), false);
+  assert.equal(isEligibleSeat("指定席", "", "seat_none"), false);
+  assert.equal(isEligibleSeat("指定席", "", ""), false);
+  assert.equal(isEligibleSeat("", "", "seat_vacant"), false);
+});
+
+test("空席の多さで並べ替えず、上から選べる席を探す", () => {
+  const rows = [
+    ["Ａ指定席（４階）", "空席あり 残りわずか 空席なし", "seat_few"],
+    ["Ａ指定席車椅子（４階）", "", "seat_few"],
+    ["Ｂ指定席（４階）", "", "seat_vacant"]
+  ];
+  const first = () => rows.find(row => isEligibleSeat(...row))?.[0];
+  assert.equal(first(), "Ａ指定席（４階）");
+  rows[0][2] = "seat_none";
+  assert.equal(first(), "Ｂ指定席（４階）");
+  rows[2][2] = "seat_none";
+  assert.equal(first(), undefined);
+});
+
+test("席数の許可は自動で開いた座席一覧の同じ文書だけに使える", () => {
+  const seat = {
+    step: "amount", eventId, reception: "0920", documentId: "seats", token: "current", expiresAt: 120000
+  };
+  const sender = { url: href, documentId: "seats" };
+  assert.equal(canSelectAmount(seat, sender, "current", 1), true);
+  assert.equal(canSelectAmount(null, sender, "current", 1), false);
+  assert.equal(canSelectAmount({ ...seat, step: "open" }, sender, "current", 1), false);
+  assert.equal(canSelectAmount(seat, sender, "stale", 1), false);
+  assert.equal(canSelectAmount(seat, sender, "current", 120000), false);
+  assert.equal(canSelectAmount(seat, { ...sender, documentId: "new" }, "current", 1), false);
+  assert.equal(canSelectAmount(seat, { ...sender, url: href.replace("0920", "0921") }, "current", 1), false);
+});
+
+test("「1席」の表示・隠し項目・送信先・席種がすべて一致する場合だけ許可する", () => {
+  const link = {
+    text: "1席", value: "1", radioId: "modal_open_0",
+    name: "ctl00$Main$SeatListItemRepeater$ctl00$SeatListItem$SeatAmountRepeater$ctl00$SeatAmountLinkButton$HdnAmount",
+    href: "javascript:__doPostBack('ctl00$Main$SeatListItemRepeater$ctl00$SeatListItem$SeatAmountRepeater$ctl00$SeatAmountLinkButton$LinkButton','')"
+  };
+  assert.equal(isOneSeatLink(link), true);
+  const row14 = value => value.replace("Repeater$ctl00$SeatListItem", "Repeater$ctl14$SeatListItem");
+  assert.equal(isOneSeatLink({ ...link, radioId: "modal_open_14", name: row14(link.name), href: row14(link.href) }), true);
+  for (const change of [
+    { text: "2席" }, { text: "11席" }, { text: "1セット（4席×1）" }, { value: "2" },
+    { radioId: "modal_open_1" }, { name: row14(link.name) }, { href: row14(link.href) },
+    { href: link.href.replace("AmountRepeater$ctl00", "AmountRepeater$ctl01") },
+    { href: link.href + ";submit()" }, { href: "#" }, { name: "" }
+  ]) {
+    assert.equal(isOneSeatLink({ ...link, ...change }), false, JSON.stringify(change));
   }
 });
