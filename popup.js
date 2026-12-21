@@ -88,44 +88,24 @@ async function send(type) {
   }
 }
 
-function sendTestNotification() {
+async function sendTestNotification() {
   if (testNotification.disabled) return;
   testNotification.disabled = true;
   notificationResult.className = "";
   notificationResult.textContent = "送信中…";
 
-  function finish(problem) {
-    notificationResult.className = problem ? "warning" : "";
-    notificationResult.textContent = problem || "Chrome がテスト通知を受け付けました。";
-    setTimeout(() => { testNotification.disabled = false; }, 1000);
-  }
-
-  if (!chrome.notifications?.create) {
-    return finish("通知機能が使えません。chrome://extensions でこの拡張機能を再読み込みしてください。");
-  }
-
-  // 前のテスト通知を上書きしないように、送信ごとに新しいIDを使う。
+  const reload = "通知処理を確認できません。拡張機能を再読み込みしてください。";
   try {
-    chrome.notifications.create(`test-notification-${crypto.randomUUID()}`, {
-      type: "basic",
-      silent: false,
-      iconUrl: chrome.runtime.getURL("ticket.png"),
-      title: "JRAチケット｜テスト通知",
-      message: "これは動作確認用のテスト通知です。"
-    }, id => {
-      const problem = chrome.runtime.lastError;
-      if (!problem && id) return finish();
-      const reason = problem?.message;
-      chrome.notifications.getPermissionLevel(level => {
-        const detail = chrome.runtime.lastError?.message;
-        if (level === "denied") return finish("Chrome でこの拡張機能の通知がブロックされています。");
-        finish(reason || detail
-          ? "通知を作成できませんでした。" + (reason || detail)
-          : "Chrome から通知IDが返りませんでした。拡張機能を再読み込みしてください。");
-      });
-    });
-  } catch (cause) {
-    finish("通知を作成できませんでした。" + cause.message);
+    const result = await chrome.runtime.sendMessage({ type: "testNotification" });
+    notificationResult.className = result?.ok ? "" : "warning";
+    notificationResult.textContent = result?.ok
+      ? "テスト通知を送信し、通知音の再生を開始しました。"
+      : result?.error || reload;
+  } catch {
+    notificationResult.className = "warning";
+    notificationResult.textContent = reload;
+  } finally {
+    setTimeout(() => { testNotification.disabled = false; }, 1000);
   }
 }
 

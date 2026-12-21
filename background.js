@@ -1,4 +1,4 @@
-importScripts("settings.js", "policy.js", "monitor-state.js");
+importScripts("settings.js", "policy.js", "notifications.js", "monitor-state.js");
 
 // 状態変更は直列化し、停止とログアウトはキュー待ちの間も最終判定で参照する。
 let queue = Promise.resolve();
@@ -231,6 +231,14 @@ async function handle(message, sender, popup) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const popup = sender.url === chrome.runtime.getURL("popup.html");
+  // テスト通知は監視状態を読み書きせず、監視操作の順番にも影響させない。
+  if (message.type === "testNotification") {
+    if (!popup) return;
+    sendTicketNotification(`test-notification-${crypto.randomUUID()}`, "テスト通知", "これは動作確認用のテスト通知です。")
+      .then(respond, () => respond({ error: "テスト通知を送信できませんでした。" }));
+    return true;
+  }
+  if (message.type === "playNotificationSound") return;
   const stop = popup && ["stop", "reset"].includes(message.type) && message.id;
   const logout = !popup && message.type === "logout" && sender.frameId === 0;
   if (stop) stopping.add(stop);

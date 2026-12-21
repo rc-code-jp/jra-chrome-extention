@@ -29,29 +29,17 @@ async function fail(tabId, message) {
   }
 }
 
-function notify(tabId, state, step = "entry") {
-  // 通知の応答を待って停止・別タブの初期化を遅らせない。古い通知で新しい状態を上書きしない。
-  function failed(reason) {
-    enqueue(async () => {
-      const current = (await storage.get(String(tabId)))[tabId];
-      if (current?.id === state.id && current.phase === state.phase) {
-        await save(tabId, { ...current, message: current.message + " 通知に失敗しました。" + (reason || "") });
-      }
-    });
-  }
-  try {
-    chrome.notifications.create(`${state.id}-${step}`, {
-      type: "basic",
-      silent: false,
-      iconUrl: chrome.runtime.getURL("ticket.png"),
-      title: step === "amount" ? "JRAチケット｜席数選択の結果" : "JRAチケット｜残席監視を終了しました",
-      message: state.message
-    }, () => {
-      if (chrome.runtime.lastError) failed(chrome.runtime.lastError.message);
-    });
-  } catch (cause) {
-    failed(cause.message);
-  }
+async function notify(tabId, state, step = "entry") {
+  // 通知は監視操作を止めずに送信し、古い通知のエラーで新しい状態を上書きしない。
+  const title = step === "amount" ? "席数選択の結果" : "残席監視を終了しました";
+  const { error } = await sendTicketNotification(`${state.id}-${step}`, title, state.message);
+  if (!error) return;
+  enqueue(async () => {
+    const current = (await storage.get(String(tabId)))[tabId];
+    if (current?.id === state.id && current.phase === state.phase) {
+      await save(tabId, { ...current, message: current.message + " " + error });
+    }
+  });
 }
 
 async function finish(tabId, id, phase, message, seat) {
