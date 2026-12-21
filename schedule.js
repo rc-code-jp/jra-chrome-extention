@@ -14,7 +14,7 @@ const inspectJraSale = (() => {
   }
 
   function loggedIn(page) {
-    if (/ログアウトしました|再度ログイン|ログイン(してください|が必要|画面|の有効期限)|セッション(が|の)?(切れ|終了|タイムアウト|有効期限)/.test(page)) {
+    if (/ログアウト(しました|されました)|再(度)?ログイン|ログイン(して(ください|下さい)|が必要|画面|の有効期限|状態(が|を)(解除|終了))|セッション(が|の)?(切れ|終了|タイムアウト|有効期限)|タイムアウトしました/.test(page)) {
       return false;
     }
     const controls = document.querySelectorAll(
@@ -26,7 +26,7 @@ const inspectJraSale = (() => {
       if (control.type === "password") return false;
       const text = control.matches('input[type="button"], input[type="submit"]')
         ? normalize(control.value) : label(control);
-      if (text === "ログイン") return false;
+      if (/^(ログイン|ログインする|ログインはこちら)$/.test(text)) return false;
       if (text === "ログアウト") logout = true;
     }
     return logout;
@@ -45,40 +45,24 @@ const inspectJraSale = (() => {
     if (!visible(panel) || panel.closest("div.flow") !== group) return null;
     const heading = only(panel, "h4.headline_05");
     const detail = only(panel, "div.flow_detail");
-    if (!visible(heading) || !isSeatSale(heading) || !visible(detail)) return null;
+    if (!visible(heading) || heading.closest("div.flow_panel") !== panel ||
+        !isSeatSale(heading) || !visible(detail)) return null;
     if ([...group.querySelectorAll("h4.headline_05")].filter(isSeatSale).length !== 1) return null;
     const button = only(panel, ".btn_01");
-    if (!button?.matches("a.btn_01") || button.closest("div.flow_panel") !== panel) return null;
+    if (!button?.matches("a.btn_01") || button.parentElement !== detail ||
+        button.closest("div.flow_panel") !== panel) return null;
     return button;
   }
 
-  function hasEntryLink(button) {
-    // 無効な「満席」にも onclick がある。実際のリンク先と表示を別々に確認する。
-    const href = button.getAttribute("href")?.trim();
-    if (!href || href.startsWith("#") || button.hasAttribute("download")) return false;
-    const target = button.target || document.querySelector("base[target]")?.target;
-    if (target && target !== "_self") return false;
-    const handler = button.getAttribute("onclick")?.trim();
-    if (handler && !/^onClickLink\(\)\s*;?$/.test(handler)) return false;
-    const url = new URL(href, document.baseURI);
-    if (url.origin !== location.origin || url.username || url.password) return false;
-    if (!/^\/[a-z0-9_-]+\.aspx$/i.test(url.pathname)) return false;
-    if (/login|logout|auth|eventdetail|lottery|payment|confirm|complete|cancel|commit/i.test(url.pathname)) return false;
-    const event = new URL(TARGET_URL).searchParams.get("event");
-    for (const [key, value] of url.searchParams) {
-      if (key.toLowerCase() === "event" && value !== event) return false;
-    }
-    return true;
-  }
-
-  return function inspectJraSale() {
-    if (location.href !== TARGET_URL || window !== window.top) {
+  return function inspectJraSale(eventId) {
+    if (!eventId || eventIdFromUrl(location.href) !== eventId || window !== window.top) {
       return { error: "対象のイベントページではありません。" };
     }
     const page = label(document.body);
     if (!loggedIn(page)) return { error: "ログイン中の「ログアウト」表示を確認できません。" };
-    const dialogs = document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"], .page_popup, [x-bind="popup"]');
-    if (!page.includes("発売スケジュール") || [...dialogs].some(visible)) {
+    const dialogs = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .page_popup, [x-bind="popup"]');
+    if (!page.includes("発売スケジュール") || document.querySelector("#mouse-cursor.page-wrapper") ||
+        [...dialogs].some(visible)) {
       return { error: "発売スケジュールを確認できないか、別の画面が重なっています。" };
     }
     const button = getSaleButton();
@@ -86,15 +70,17 @@ const inspectJraSale = (() => {
     const text = label(button);
     if (text === "満席") return { wait: "満席です。約10秒ごとに更新します。" };
 
-    // 利用可能時の表示は未確認。未知の文言や、申込・決済の確定操作には進まない。
-    if (!/^(受付中|発売中|販売中|空席あり|残席あり|座席選択|座席を選択|購入へ|申込へ|申込みへ)$/.test(text)) {
-      return { error: "残席発売のボタン表示が未対応のため、クリックしませんでした。" };
-    }
     const disabled = '.btn_off, .disabled, .is-disabled, [inert], [disabled], [aria-disabled="true" i], [aria-busy="true" i]';
     if (button.closest(disabled) || getComputedStyle(button).pointerEvents === "none") {
       return { wait: "残席発売のボタンは無効です。約10秒ごとに更新します。" };
     }
-    if (!hasEntryLink(button)) return { error: "残席発売のリンク先や動作を確認できません。" };
-    return { button, href: button.href, text };
+    // 無効な「満席」にも onclick がある。文言・遷移先・動作をすべて確認する。
+    const target = button.target || document.querySelector("base[target]")?.target;
+    const entry = { text, href: button.href, onclick: button.getAttribute("onclick")?.trim() };
+    if ((target && target !== "_self") || button.matches("[download], [ping]") ||
+        !isVerifiedEntry(entry, eventId)) {
+      return { error: "受付中の表示または座席選択のリンク先を確認できないため、クリックしませんでした。" };
+    }
+    return { button, ...entry };
   };
 })();

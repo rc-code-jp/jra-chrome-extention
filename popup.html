@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <title>JRAチケット 残席監視</title>
     <link rel="stylesheet" href="popup.css">
-    <script defer src="settings.js"></script>
+    <script defer src="policy.js"></script>
     <script defer src="popup.js"></script>
   </head>
   <body>
@@ -12,7 +12,7 @@
       <img src="ticket.png" width="32" height="32" alt="">
       <h1>指定席 <span>→</span> 残席発売</h1>
     </header>
-    <a id="target" target="_blank" rel="noopener">対象イベント 202611130000009039 ↗</a>
+    <p id="target"></p>
     <section role="status" aria-live="polite">
       <strong id="status">確認中</strong>
       <p id="message"></p>
@@ -20,6 +20,6 @@
     <p id="error" role="alert"></p>
     <button id="toggle" disabled>監視を開始</button>
     <button id="reset" hidden>手動操作モードを解除</button>
-    <p id="note">約10秒ごとに更新します。対象ボタンを1回クリックしたら通知して停止します。</p>
+    <p id="note">約10秒ごとに更新します。対象の「受付中」を1回クリックしたら通知し、申込・購入は手動に切り替えます。</p>
   </body>
 </html>

@@ -20,11 +20,11 @@ h1 {
   font-size: 19px;
 }
 
-span, a, strong {
+span, #target, strong {
   color: #006b50;
 }
 
-a, #note {
+#target, #note {
   font-size: 12px;
 }
 

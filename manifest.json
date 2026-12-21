@@ -17,7 +17,7 @@
     {
       "matches": ["https://jra-tickets.jp/*"],
       "css": ["seats.css"],
-      "js": ["settings.js", "content.js", "schedule.js", "monitor.js"],
+      "js": ["settings.js", "policy.js", "content.js", "schedule.js", "monitor.js"],
       "run_at": "document_idle"
     }
   ]
