@@ -89,4 +89,5 @@ button.stop {
 
 #notification-result {
   text-align: center;
+  overflow-wrap: anywhere;
 }

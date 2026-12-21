@@ -94,24 +94,38 @@ function sendTestNotification() {
   notificationResult.className = "";
   notificationResult.textContent = "送信中…";
 
-  function finish(failed) {
-    notificationResult.className = failed ? "warning" : "";
-    notificationResult.textContent = failed
-      ? "送信できませんでした。通知設定を確認してください。"
-      : "Chrome がテスト通知を受け付けました。";
+  function finish(problem) {
+    notificationResult.className = problem ? "warning" : "";
+    notificationResult.textContent = problem || "Chrome がテスト通知を受け付けました。";
     setTimeout(() => { testNotification.disabled = false; }, 1000);
+  }
+
+  if (!chrome.notifications?.create) {
+    return finish("通知機能が使えません。chrome://extensions でこの拡張機能を再読み込みしてください。");
   }
 
   // 監視状態には触れず、繰り返し送信してもテスト通知だけを置き換える。
   try {
     chrome.notifications.create("test-notification", {
       type: "basic",
+      silent: false,
       iconUrl: chrome.runtime.getURL("ticket.png"),
       title: "JRAチケット｜テスト通知",
       message: "これは動作確認用のテスト通知です。"
-    }, id => finish(!!chrome.runtime.lastError || !id));
-  } catch {
-    finish(true);
+    }, id => {
+      const problem = chrome.runtime.lastError;
+      if (!problem && id) return finish();
+      const reason = problem?.message;
+      chrome.notifications.getPermissionLevel(level => {
+        const detail = chrome.runtime.lastError?.message;
+        if (level === "denied") return finish("Chrome でこの拡張機能の通知がブロックされています。");
+        finish(reason || detail
+          ? "通知を作成できませんでした。" + (reason || detail)
+          : "Chrome から通知IDが返りませんでした。拡張機能を再読み込みしてください。");
+      });
+    });
+  } catch (cause) {
+    finish("通知を作成できませんでした。" + cause.message);
   }
 }
 
