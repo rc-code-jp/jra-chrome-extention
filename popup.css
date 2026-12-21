@@ -24,7 +24,7 @@ span, #target, strong {
   color: #006b50;
 }
 
-#target, #note {
+#target, #note, #notification-result {
   font-size: 12px;
 }
 
@@ -66,7 +66,7 @@ button.stop {
   background: #a53422;
 }
 
-#error, #status.warning {
+#error, #status.warning, #notification-result.warning {
   color: #a53422;
 }
 
@@ -79,4 +79,14 @@ button.stop {
 #note {
   margin-top: 12px;
   color: #4c615a;
+}
+
+#test-notification:enabled {
+  background: white;
+  color: #006b50;
+  border-color: currentColor;
+}
+
+#notification-result {
+  text-align: center;
 }

@@ -6,6 +6,8 @@ const instructions = note.textContent;
 const toggle = document.getElementById("toggle");
 const reset = document.getElementById("reset");
 const error = document.getElementById("error");
+const testNotification = document.getElementById("test-notification");
+const notificationResult = document.getElementById("notification-result");
 
 let selection;
 let busy = false;
@@ -86,8 +88,36 @@ async function send(type) {
   }
 }
 
+function sendTestNotification() {
+  if (testNotification.disabled) return;
+  testNotification.disabled = true;
+  notificationResult.className = "";
+  notificationResult.textContent = "送信中…";
+
+  function finish(failed) {
+    notificationResult.className = failed ? "warning" : "";
+    notificationResult.textContent = failed
+      ? "送信できませんでした。通知設定を確認してください。"
+      : "Chrome がテスト通知を受け付けました。";
+    setTimeout(() => { testNotification.disabled = false; }, 1000);
+  }
+
+  // 監視状態には触れず、繰り返し送信してもテスト通知だけを置き換える。
+  try {
+    chrome.notifications.create("test-notification", {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("ticket.png"),
+      title: "JRAチケット｜テスト通知",
+      message: "これは動作確認用のテスト通知です。"
+    }, id => finish(!!chrome.runtime.lastError || !id));
+  } catch {
+    finish(true);
+  }
+}
+
 toggle.addEventListener("click", () => send(toggle.dataset.action));
 reset.addEventListener("click", () => send("reset"));
+testNotification.addEventListener("click", sendTestNotification);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" || changes.manualGuard) update();
 });
