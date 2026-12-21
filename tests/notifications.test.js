@@ -73,6 +73,45 @@ test("対象ページからのテスト通知の依頼は無視する", () => {
   assert.equal(notices.length, 0);
 });
 
+test("連続した通知は同梱のファンファーレを一度だけ読み込み、重ならないように再生する", async () => {
+  let receive;
+  let loads = 0;
+  const plays = [];
+  const runtime = { id: "test", onMessage: { addListener(handler) { receive = handler; } } };
+  const source = fs.readFileSync(path.join(__dirname, "..", "offscreen.js"), "utf8");
+  vm.runInNewContext(source, {
+    chrome: { runtime },
+    async fetch(file) {
+      loads++;
+      assert.equal(file, "fanfare.wav");
+      return { ok: true, arrayBuffer: () => fs.readFileSync(path.join(__dirname, "..", file)) };
+    },
+    AudioContext: class {
+      state = "running";
+      currentTime = 0;
+      decodeAudioData(wav) {
+        assert.equal(wav.toString("ascii", 8, 12), "WAVE");
+        // 同梱のPCM音源のデータ量と毎秒のバイト数から再生時間を求める。
+        const data = wav.indexOf("data", 36);
+        assert.ok(data >= 36);
+        const duration = wav.readUInt32LE(data + 4) / wav.readUInt32LE(28);
+        assert.ok(Number.isFinite(duration) && duration > 0);
+        return { duration };
+      }
+      createBufferSource() {
+        return { connect() {}, start(at) { plays.push({ at, buffer: this.buffer }); } };
+      }
+    }
+  });
+  const play = () => new Promise(resolve => receive({ type: "playNotificationSound" }, { id: "test" }, resolve));
+  const results = await Promise.all([play(), play()]);
+  assert.ok(results.every(result => result.ok));
+  assert.equal(loads, 1);
+  assert.equal(plays.length, 2);
+  assert.equal(plays[0].buffer, plays[1].buffer);
+  assert.ok(plays[1].at >= plays[0].at + plays[0].buffer.duration);
+});
+
 test("音声の準備に失敗しても画面通知を送り、次の通知では再び音を鳴らせる", async () => {
   const { chrome, sendTest, notices, sounds } = worker();
   const create = chrome.offscreen.createDocument;

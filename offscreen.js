@@ -1,5 +1,12 @@
 let audio;
+let fanfare;
 let nextStart = 0;
+
+async function loadFanfare() {
+  const response = await fetch("fanfare.wav");
+  if (!response.ok) throw new Error("ファンファーレを読み込めませんでした。");
+  return audio.decodeAudioData(await response.arrayBuffer());
+}
 
 async function playNotificationSound() {
   audio ??= new AudioContext();
@@ -9,22 +16,20 @@ async function playNotificationSound() {
     if (audio.state !== "running") return { ok: false };
   }
 
-  // 連続した通知が重ならないよう、直前の3連音が終わってから鳴らす。
+  // 同時に通知が来ても音源の読み込みは共有し、失敗した場合は次の通知で再試行する。
+  fanfare ??= loadFanfare().catch(error => {
+    fanfare = null;
+    throw error;
+  });
+  const buffer = await fanfare;
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audio.destination);
+
+  // 余韻が終わってから次の通知音を鳴らす。
   const start = Math.max(audio.currentTime + 0.02, nextStart);
-  const oscillator = audio.createOscillator();
-  const gain = audio.createGain();
-  oscillator.connect(gain).connect(audio.destination);
-  for (let i = 0; i < 3; i++) {
-    const at = start + i * 0.2;
-    oscillator.frequency.setValueAtTime(i === 2 ? 1174.66 : 880, at);
-    gain.gain.setValueAtTime(0, at);
-    gain.gain.linearRampToValueAtTime(0.2, at + 0.008);
-    gain.gain.setValueAtTime(0.2, at + 0.1);
-    gain.gain.linearRampToValueAtTime(0, at + 0.15);
-  }
-  oscillator.start(start);
-  oscillator.stop(start + 0.56);
-  nextStart = start + 0.7;
+  source.start(start);
+  nextStart = start + buffer.duration + 0.1;
   return { ok: true };
 }
 
