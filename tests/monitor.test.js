@@ -5,19 +5,23 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 // 満席のページで、監視のタイマーと拡張機能の再読み込みを個別に進める。
-async function monitorPage(startAt = 0) {
+async function monitorPage(startAt = 0, { resume = true } = {}) {
   const eventId = "202611130000009039";
+  const state = { eventId, id: "watch", token: "token" };
   const messages = [];
   const listeners = {};
   let timer;
   let now = startAt;
   let reloads = 0;
+  let inspections = 0;
   const runtime = {
     id: "test",
-    onMessage: { addListener() {} },
+    onMessage: { addListener(handler) { listeners.message = handler; } },
     sendMessage({ type }) {
       messages.push(type);
-      if (type === "ready") return Promise.resolve({ manual: true, watch: { eventId, token: "token" } });
+      if (type === "ready") return Promise.resolve(resume
+        ? { manual: true, watch: { ...state, phase: "checking" } }
+        : { manual: false });
       return Promise.resolve({ ok: true });
     }
   };
@@ -34,11 +38,12 @@ async function monitorPage(startAt = 0) {
       href: `https://jra-tickets.jp/EventDetail.aspx?event=${eventId}`,
       reload() { reloads++; }
     },
-    performance: { getEntriesByType: () => [{ type: "reload" }] },
+    performance: { getEntriesByType: () => [{ type: resume ? "reload" : "navigate" }] },
     MutationObserver: class { observe() {} },
+    requestAnimationFrame() {},
     ticketAlert: { isTarget: () => false },
     seatAmount: { userAction() {} },
-    inspectJraSale: () => ({ wait: "満席" }),
+    inspectJraSale() { inspections++; return { wait: "満席" }; },
     Date: { now: () => now },
     setTimeout(callback, delay) { timer = { callback, delay }; },
     clearTimeout() { timer = null; }
@@ -49,7 +54,13 @@ async function monitorPage(startAt = 0) {
   await new Promise(setImmediate);
   return {
     runtime, messages,
+    command(type) {
+      let response;
+      listeners.message({ type, ...state, phase: "starting" }, {}, result => { response = result; });
+      return response;
+    },
     get reloads() { return reloads; },
+    get inspections() { return inspections; },
     get now() { return now; },
     async tick(lateBy = 0) {
       const { callback, delay } = timer;
@@ -67,6 +78,26 @@ async function monitorPage(startAt = 0) {
   };
 }
 
+test("監視開始時は古い画面を判定せず、05秒を待たずに一度だけ更新する", async () => {
+  const page = await monitorPage(32_456, { resume: false });
+  assert.equal(page.command("start").ok, true);
+  assert.equal(page.command("start").ok, false);
+  await new Promise(setImmediate);
+  assert.deepEqual(page.messages, ["ready", "reload"]);
+  assert.equal(page.inspections, 0);
+  assert.equal(page.now, 32_456);
+  assert.equal(page.reloads, 1);
+});
+
+test("開始時の更新許可を待っている間に停止したら再読み込みしない", async () => {
+  const page = await monitorPage(0, { resume: false });
+  page.command("start");
+  page.command("cancel");
+  await new Promise(setImmediate);
+  assert.equal(page.inspections, 0);
+  page.assertStopped();
+});
+
 test("満席なら端末の時計で次の05秒に更新の許可を受けて一度だけ再読み込みする", async () => {
   for (const [startAt, expected] of [
     [0, 5_000],
@@ -78,7 +109,9 @@ test("満席なら端末の時計で次の05秒に更新の許可を受けて一
     [3_599_900, 3_605_000]
   ]) {
     const page = await monitorPage(startAt);
+    assert.equal(page.reloads, 0);
     await page.tick();
+    assert.equal(page.inspections, 1);
     assert.equal(page.reloads, 0);
     await page.tick();
     assert.deepEqual(page.messages, ["ready", "wait", "reload"]);

@@ -73,7 +73,7 @@ async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
   }
   if (running || state) return { error: "監視中または手動操作中です。" };
 
-  const next = checking(eventId);
+  const next = starting(eventId);
   await save(tabId, next);
   const response = await sendToTab(tabId, { type: "start", ...next });
   if (!response?.ok) await fail(tabId, "対象ページを再読み込みしてから開始してください。");
@@ -217,7 +217,7 @@ async function handle(message, sender, popup) {
       return { manual: true };
     }
     if (state.phase === "checking") return { manual: true, watch: state };
-    const next = checking(state.eventId, state.id, sender.documentId);
+    const next = checking(state, sender.documentId);
     await save(tabId, next);
     return { manual: true, watch: next };
   }
@@ -241,7 +241,7 @@ async function handle(message, sender, popup) {
       await save(tabId, { ...current, phase: "waiting", message: message.reason });
       return { ok: !interrupted(state.id) };
     case "reload":
-      if (state.phase !== "waiting") return;
+      if (state.phase !== "starting" && state.phase !== "waiting") return;
       await save(tabId, { ...current, phase: "reloading", message: "対象ページを更新中です。" });
       return { ok: !interrupted(state.id) };
     case "found":

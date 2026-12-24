@@ -21,9 +21,11 @@
     return target > now ? target : target + 60_000;
   }
 
-  function start(state) {
+  function start(state, reloadFirst = false) {
     cancel();
     watch = state;
+    // 開始操作のときだけ、表示中の画面を判定せずに更新する。
+    if (reloadFirst) return scheduleReload(state);
     const deadline = nextRefreshAt(Date.now());
     const schedule = () => {
       if (watch === state) timer = setTimeout(() => inspect(state, deadline), 800);
@@ -74,7 +76,15 @@
         if (watch === state) cancel();
         return;
       }
-      const result = await report(state, deadline ? "wait" : "reload", sale.wait);
+      return scheduleReload(state, deadline, sale.wait);
+    } catch {
+      interrupt(state, "画面の判定に失敗しました。");
+    }
+  }
+
+  async function scheduleReload(state, deadline, reason) {
+    try {
+      const result = await report(state, deadline ? "wait" : "reload", reason);
       if (watch !== state) return;
       if (!result?.ok || eventIdFromUrl(location.href) !== state.eventId) {
         return interrupt(state, "監視の継続を確認できませんでした。");
@@ -89,7 +99,7 @@
         timer = setTimeout(() => interrupt(state, "ページを更新できませんでした。"), 15_000);
       }
     } catch {
-      interrupt(state, "画面の判定または更新に失敗しました。");
+      interrupt(state, "ページの更新に失敗しました。");
     }
   }
 
@@ -153,7 +163,7 @@
         if (!initialized || watch || eventIdFromUrl(location.href) !== message.eventId) {
           return respond({ ok: false });
         }
-        start(message);
+        start(message, true);
         return respond({ ok: true });
       case "cancel":
         if (watch?.id === message.id) cancel();

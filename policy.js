@@ -9,7 +9,7 @@ function eventIdFromUrl(url) {
 }
 
 function isMonitoring(state) {
-  return ["checking", "waiting", "reloading"].includes(state?.phase);
+  return ["starting", "checking", "waiting", "reloading"].includes(state?.phase);
 }
 
 // 同じ「お知らせ」でも、席種別の注意事項や申込時の確認は対象外。
@@ -25,8 +25,10 @@ function isTargetTab(tab, eventId) {
 }
 
 function acceptsReport(state, report, documentId) {
-  return isMonitoring(state) && !!documentId && !!state.token && state.token === report.token &&
-    (!state.documentId || state.documentId === documentId) &&
+  if (!isMonitoring(state) || !documentId || !state.token || state.token !== report.token) return false;
+  // 開始時の古い画面では、更新の依頼と停止につながる報告だけを受け付ける。
+  if (state.phase === "starting") return ["reload", "error", "manual"].includes(report.type);
+  return state.documentId === documentId &&
     (state.phase !== "reloading" || ["error", "manual"].includes(report.type));
 }
 

@@ -88,6 +88,18 @@ test("同一イベントの更新後のみ再開し、戻る・進むや手動�
   assert.equal(canResume(checking, sender, false), false);
 });
 
+test("監視開始直後は更新と停止だけを許可し、古い画面での判定を拒否する", () => {
+  const state = { phase: "starting", token: "start" };
+  assert.equal(isMonitoring(state), true);
+  for (const type of ["reload", "manual", "error"]) {
+    assert.equal(acceptsReport(state, { type, token: "start" }, "doc"), true);
+  }
+  for (const type of ["notice", "wait", "found"]) {
+    assert.equal(acceptsReport(state, { type, token: "start" }, "doc"), false);
+  }
+  assert.equal(acceptsReport(state, { type: "reload", token: "old" }, "doc"), false);
+});
+
 test("古い文書やトークン、更新中・停止後の検出報告を拒否する", () => {
   const state = { phase: "waiting", documentId: "doc", token: "current" };
   const found = { type: "found", token: "current" };

@@ -135,6 +135,13 @@ async function startMonitor() {
   const send = (message, sender) => new Promise(resolve => receive(message, sender, resolve));
   const result = await send({ type: "start", tabId: tab.id, eventId }, popup);
   assert.equal(result.ok, true);
+  // 開始前の画面で更新許可を受け、再読み込み先で新しい監視トークンを受け取る。
+  const initial = { ...page, documentId: "before-reload" };
+  assert.equal((await send({ type: "reload", token }, initial)).ok, true);
+  const { watch } = await send({ type: "ready", reload: true }, page);
+  assert.equal(watch.phase, "checking");
+  assert.notEqual(watch.token, token);
+  token = watch.token;
   return {
     ...background, tab, commands,
     found: () => send({ type: "found", token }, page),

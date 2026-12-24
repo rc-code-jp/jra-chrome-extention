@@ -2,7 +2,14 @@
 const storage = chrome.storage.session;
 const unknownResult = "クリック結果を確認できません。再試行せず、画面を手動で確認してください。";
 
-function checking(eventId, id = crypto.randomUUID(), documentId) {
+function starting(eventId) {
+  return {
+    phase: "starting", id: crypto.randomUUID(), eventId, token: crypto.randomUUID(),
+    message: "監視を開始するため、対象ページを更新します。"
+  };
+}
+
+function checking({ id, eventId }, documentId) {
   return {
     phase: "checking", id, eventId, documentId, token: crypto.randomUUID(),
     message: "発売スケジュールを確認中です。"
