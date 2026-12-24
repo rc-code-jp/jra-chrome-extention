@@ -1,6 +1,7 @@
 // 自動で開いた行とモーダルを保持し、別の行や開き直した画面には引き継がない。
 const seatAmount = (() => {
   const { only, normalize, label, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
+  const noticeSelector = ':scope > [x-data="confirmPopup"] > .page_popup';
   let pending;
   let timer;
 
@@ -34,11 +35,9 @@ const seatAmount = (() => {
     return links.length === 1 ? links[0] : null;
   }
 
-  function ready(target) {
-    const { modal, radio, link, notice } = target;
-    if (!sameModal(target) || !visible(modal) || blocked() ||
-        notice?.classList.contains("is_show") || loggedIn(label(document.body)) === false) return false;
-    if (oneSeatLink(modal) !== link || link.getAttribute("href") !== target.href || !visible(link) || disabled(link) ||
+  function sameLink(target) {
+    const { modal, radio, link } = target;
+    if (oneSeatLink(modal) !== link || link.getAttribute("href") !== target.href ||
         link.matches("[onclick], [download], [target], [ping]") || document.querySelector("base[target]")) return false;
     const amount = only(link.parentElement, ':scope > input[type="hidden"][name$="$HdnAmount"]');
     return !!amount && !amount.disabled && isOneSeatLink({
@@ -47,23 +46,55 @@ const seatAmount = (() => {
     });
   }
 
-  function check() {
-    if (!pending) return;
+  function ready(target) {
+    return sameModal(target) && sameLink(target) && visible(target.modal) && visible(target.link) && !disabled(target.link) &&
+      !blocked() && !target.notice?.classList.contains("is_show") && loggedIn(label(document.body)) !== false;
+  }
+
+  async function confirmNotice(target) {
+    const { notice, seat } = target;
+    target.noticeSince ??= Date.now();
+    if (only(target.modal, noticeSelector) !== notice || !sameModal(target)) return;
+    if (!target.reminded && Date.now() - target.noticeSince >= SEAT_NOTICE_REMINDER_MS) {
+      target.reminded = true;
+      chrome.runtime.sendMessage({ type: "seatReminder", token: seat.token }).catch(() => {});
+    }
+    if (target.manual || !sameLink(target)) return;
+    const expected = seatNotice(notice);
+    if (!expected?.action) return;
+    // 初回に特定した確認欄とボタンだけを操作し、各クリック直前に停止・移動を再確認する。
+    target.controls ??= expected;
+    if (expected.input !== target.controls.input || expected.button !== target.controls.button) return;
+    const until = Date.now() + CLICK_TIMEOUT_MS;
+    const result = await chrome.runtime.sendMessage({ type: "seatNotice", token: seat.token });
+    if (pending !== target || target.manual || !result?.ok || Date.now() >= until ||
+        only(target.modal, noticeSelector) !== notice || !sameModal(target) || !sameLink(target)) return;
+    advanceNotice(seatNotice(notice), expected);
+  }
+
+  async function check() {
+    const target = pending;
+    if (!target) return;
     try {
-      if (!pending.radio.checked || !pending.modal.isConnected || !pending.link.isConnected ||
-          Date.now() >= pending.seat.expiresAt) return stop();
-      // 注意事項の確認は利用者が行う。表示の切り替えが完了するまで待つ。
-      if (visible(pending.notice) || pending.notice?.classList.contains("is_show") ||
-          !visible(pending.modal) || !visible(pending.link)) {
+      if (!target.radio.checked || !target.modal.isConnected || !target.link.isConnected ||
+          Date.now() >= target.seat.expiresAt) return stop();
+      target.notice ??= only(target.modal, noticeSelector);
+      if (visible(target.notice)) {
+        await confirmNotice(target);
+        if (pending === target) timer = setTimeout(check, 250);
+        return;
+      }
+      // 注意事項が閉じるアニメーション中は席数をクリックしない。
+      target.noticeSince = null;
+      if (target.notice?.classList.contains("is_show") || !visible(target.modal) || !visible(target.link)) {
         timer = setTimeout(check, 250);
         return;
       }
-      if (!ready(pending)) return stop();
-      const target = pending;
+      if (!ready(target)) return stop();
       chrome.runtime.sendMessage({ type: "amountReady", token: target.seat.token })
         .catch(() => {}).finally(() => { if (pending === target) cancel(); });
     } catch {
-      stop();
+      if (pending === target) stop();
     }
   }
 
@@ -72,7 +103,7 @@ const seatAmount = (() => {
     const modal = only(radio.parentElement, ":scope > .entry_modal > .modal_wrap > .modal_content");
     const link = modal && oneSeatLink(modal);
     if (!link || !radio.checked) return false;
-    const notice = only(modal, ':scope > [x-data="confirmPopup"] > .page_popup');
+    const notice = only(modal, noticeSelector);
     pending = { ...opened, seat, modal, link, notice, radioId: radio.id, href: link.getAttribute("href") };
     timer = setTimeout(check, 250);
     return true;
@@ -91,7 +122,10 @@ const seatAmount = (() => {
   }
 
   function userAction(event) {
-    if (pending && event.isTrusted && !pending.notice?.contains(event.target)) stop();
+    if (!pending || !event.isTrusted) return;
+    if (!pending.notice?.contains(event.target)) return stop();
+    // 自動チェックでも change が発生する。利用者が直接操作した場合は確認を任せる。
+    if (event.type !== "change") pending.manual = true;
   }
   document.addEventListener("change", userAction, true);
   return { begin, click, cancel, userAction };

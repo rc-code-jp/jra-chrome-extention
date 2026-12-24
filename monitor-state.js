@@ -29,30 +29,54 @@ async function fail(tabId, message) {
   }
 }
 
-async function notify(tabId, state, step = "entry") {
-  // 通知は監視操作を止めずに送信し、古い通知のエラーで新しい状態を上書きしない。
-  const title = step === "amount" ? "席数選択の結果" : "残席監視を終了しました";
-  const { error } = await sendTicketNotification(`${state.id}-${step}`, title, state.message);
-  if (!error) return;
-  enqueue(async () => {
-    const current = (await storage.get(String(tabId)))[tabId];
-    if (current?.id === state.id && current.phase === state.phase) {
-      await save(tabId, { ...current, message: current.message + " " + error });
-    }
-  });
+function sendPageAlert(tabId, alert) {
+  // クリック直後の遷移で宛先が消えても、同じタブの次のページには ready で渡す。
+  chrome.tabs.sendMessage(tabId, { type: "pageAlert", alert }, { frameId: 0 }).catch(() => {});
+}
+
+async function saveAndNotify(tabId, state, step) {
+  const titles = {
+    entry: "残席監視を終了しました",
+    reminder: "座席選択の注意事項を確認してください",
+    amount: "席数選択の結果"
+  };
+  const id = `${state.id}-${step}`;
+  if (step === "entry" && state.phase === "done") {
+    state.pageAlert = { id, title: "残席発売をクリックしました", message: "指定席の確保状況はサイトでご確認ください。" };
+  } else if (step === "reminder") {
+    state.pageAlert = { id, title: "注意事項が閉じていません", message: `「${state.seat.name}」の注意事項を確認し、「次へ進む」を押してください。` };
+  } else if (state.phase === "amountClicked") {
+    state.pageAlert = { id, title: "「1席」をクリックしました", message: "この先の申込・購入は手動で進めてください。" };
+  } else {
+    state.pageAlert = { id, title: titles[step], message: state.message };
+  }
+  sendPageAlert(tabId, state.pageAlert);
+  // バッジの更新を待たずに通知を開始し、画面通知と再生依頼の結果まで確認する。
+  const [, { error }] = await Promise.all([
+    save(tabId, state),
+    sendTicketNotification(id, titles[step], state.message)
+  ]);
+  if (error) {
+    // 座席一覧へすぐ遷移しても、受付時の通知エラーをポップアップで確認できるようにする。
+    const stage = { entry: "受付時", reminder: "確認待ち", amount: "席数選択時" }[step];
+    const notificationErrors = [...(state.notificationErrors ?? []), `【${stage}】${error}`];
+    await storage.set({ [tabId]: { ...state, notificationErrors } });
+  }
 }
 
 async function finish(tabId, id, phase, message, seat) {
   const state = { id, phase, message };
   if (seat) state.seat = seat;
-  await save(tabId, state);
-  notify(tabId, state);
+  await saveAndNotify(tabId, state, "entry");
 }
 
 function cancelSeat(tabId, state) {
   if (state.seat?.step === "amount") {
-    chrome.tabs.sendMessage(tabId, { type: "cancelAmount" }, { documentId: state.seat.documentId }).catch(() => {});
-    return save(tabId, { ...state, seat: null, message: "「1席」の自動クリックを中止しました。以降は手動で操作してください。" });
+    // 確認を中止した後のページに「次へ進む」の案内を持ち越さない。
+    const reminderId = state.seat.reminded && state.pageAlert?.id;
+    if (reminderId) state.pageAlert = null;
+    chrome.tabs.sendMessage(tabId, { type: "cancelAmount", reminderId }, { documentId: state.seat.documentId }).catch(() => {});
+    return save(tabId, { ...state, seat: null, message: "注意事項の確認と席数選択の自動操作を中止しました。以降は手動で操作してください。" });
   }
   return save(tabId, { ...state, seat: null, message: state.message + " おまかせ席選択を中止しました。" });
 }

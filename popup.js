@@ -1,5 +1,6 @@
 const statusLabel = document.getElementById("status");
 const message = document.getElementById("message");
+const notificationErrors = document.getElementById("notification-errors");
 const target = document.getElementById("target");
 const note = document.getElementById("note");
 const instructions = note.textContent;
@@ -37,8 +38,8 @@ async function render() {
 
   const targetId = pendingSeat?.eventId ?? state?.eventId ?? (!state && eventId);
   target.textContent = targetId ? `対象イベント ${targetId}` : "";
-  statusLabel.className = ["error", "unknown"].includes(state?.phase) ? "warning" : "";
-  statusLabel.textContent = pendingAmount ? "「1席」の表示待ち" :
+  statusLabel.className = pendingSeat?.reminded || ["error", "unknown"].includes(state?.phase) ? "warning" : "";
+  statusLabel.textContent = pendingSeat?.reminded ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
     state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
     running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
     state?.phase === "unknown" ? "クリック結果不明・監視終了" : guarded ? "手動操作中" : "停止中";
@@ -46,8 +47,10 @@ async function render() {
     ? "表示中のイベントで指定席の残席発売を監視できます。"
     : "ログイン後、対象イベントの発売スケジュールを開いてください。");
   if (elsewhere) message.textContent += " 別のタブで監視中です。停止はそのタブで行ってください。";
+  notificationErrors.textContent = state?.notificationErrors?.join(" ") ?? "";
+  notificationErrors.hidden = !notificationErrors.textContent;
 
-  toggle.textContent = pendingAmount ? "「1席」の自動クリックを中止" :
+  toggle.textContent = pendingAmount ? "注意事項の確認と席数選択を中止" :
     pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
   toggle.classList.toggle("stop", canStop);
   toggle.hidden = !!state && !canStop;
@@ -56,9 +59,11 @@ async function render() {
   reset.hidden = !state || canStop;
   reset.disabled = busy;
   reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
-  note.textContent = guarded
-    ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
-    : running ? "イベント詳細の指定席のお知らせだけ、自動で確認して「次へ進む」を押します。座席選択時の注意事項は手動で確認してください。"
+  note.textContent = pendingSeat?.reminded
+    ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
+    : pendingSeat ? "自動で開いた席の注意事項だけを確認します。10秒たっても閉じない場合は、もう一度通知します。申込・購入は手動です。"
+    : guarded ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
+    : running ? "イベント詳細のお知らせと、選択した席の注意事項を自動で確認します。受付と「1席」のクリック時に通知します。"
     : state ? "このタブで確認欄と「次へ進む」を休止中です。解除後は次の読み込みから通常に戻ります。"
     : instructions;
 }
@@ -96,7 +101,7 @@ async function sendTestNotification() {
 
   const reload = "通知処理を確認できません。拡張機能を再読み込みしてください。";
   try {
-    const result = await chrome.runtime.sendMessage({ type: "testNotification" });
+    const result = await chrome.runtime.sendMessage({ type: "testNotification", tabId: selection?.tabId });
     notificationResult.className = result?.ok ? "" : "warning";
     notificationResult.textContent = result?.ok
       ? "テスト通知を送信し、通知音の再生を開始しました。"

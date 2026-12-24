@@ -58,10 +58,22 @@ async function showNotification(id, title, message) {
 
 async function sendTicketNotification(id, title, message) {
   // 片方が失敗してももう片方は実行する。標準の通知音は切り、二重再生を防ぐ。
-  const [displayError, playing] = await Promise.all([
+  const results = Promise.all([
     showNotification(id, title, message).catch(cause => "通知を作成できませんでした。" + cause.message),
     requestNotificationSound().catch(() => false)
   ]);
-  const error = [displayError, playing ? "" : "通知音を再生できませんでした。"].filter(Boolean).join(" ");
-  return { ok: !error, error };
+  // Chrome から応答がない場合も、後続の座席選択や停止操作を待たせ続けない。
+  let timer;
+  try {
+    const result = await Promise.race([
+      results,
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })
+    ]);
+    if (!result) return { ok: false, error: "通知の送信結果を確認できませんでした。" };
+    const [displayError, playing] = result;
+    const error = [displayError, playing ? "" : "通知音を再生できませんでした。"].filter(Boolean).join(" ");
+    return { ok: !error, error };
+  } finally {
+    clearTimeout(timer);
+  }
 }

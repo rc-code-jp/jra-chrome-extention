@@ -54,7 +54,7 @@
           if (!result?.ok || Date.now() >= pending.until) {
             return interrupt(state, "お知らせの操作を中止しました。");
           }
-          advanceEventNotice(state.eventId, notice);
+          advanceNotice(eventNotice(state.eventId), notice);
         }
         timer = setTimeout(() => inspect(state, deadline, pending), 150);
         return;
@@ -105,7 +105,7 @@
 
   // ページがすぐ遷移しない手動クリックも、自動操作より優先する。
   function onUserAction(event) {
-    if (!event.isTrusted || event.button === 2) return;
+    if (!event.isTrusted || event.button === 2 || ticketAlert.isTarget(event)) return;
     userInteracted = true;
     seatAmount.userAction(event);
     const control = event.target.closest?.('a, button, [role="button"], [onclick], input[type="submit"], input[type="button"]');
@@ -129,12 +129,16 @@
   document.addEventListener("pointerdown", onUserAction, true);
   document.addEventListener("click", onUserAction, true);
   document.addEventListener("keydown", event => {
+    if (ticketAlert.isTarget(event)) return;
     if (event.isTrusted) userInteracted = true;
     if (["Enter", " ", "Escape"].includes(event.key)) seatAmount.userAction(event);
   }, true);
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     switch (message.type) {
+      case "pageAlert":
+        ticketAlert.show(message.alert);
+        return respond({ ok: true });
       case "start":
         if (!initialized || watch || eventIdFromUrl(location.href) !== message.eventId) {
           return respond({ ok: false });
@@ -159,6 +163,7 @@
         return respond(seatAmount.click(message));
       case "cancelAmount":
         seatAmount.cancel();
+        if (message.reminderId) ticketAlert.hide(message.reminderId);
         return respond({ ok: true });
     }
   });
@@ -176,6 +181,7 @@
       if (typeof result?.manual === "boolean") {
         allowSeat = false;
         initialized = true;
+        if (result.pageAlert) ticketAlert.show(result.pageAlert);
         if (result.watch) start(result.watch);
         else if (!result.manual && !guarded) setConfirmationEnabled(true);
         return;
@@ -187,13 +193,17 @@
 
   // 手動操作中は、別タブや復元された画面でも確認操作を再開しない。
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.manualGuard) seatAmount.cancel();
+    if (area === "local" && changes.manualGuard) {
+      seatAmount.cancel();
+      ticketAlert.hide();
+    }
     if (area === "local" && changes.manualGuard?.newValue) {
       guarded = true;
       setConfirmationEnabled(false);
     }
   });
   window.addEventListener("pagehide", () => {
+    ticketAlert.hide();
     generation++;
     allowSeat = false;
     initialized = false;

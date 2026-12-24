@@ -66,8 +66,9 @@ button.stop {
   background: #a53422;
 }
 
-#error, #status.warning, #notification-result.warning {
+#error, #status.warning, #notification-errors, #notification-result.warning {
   color: #a53422;
+  overflow-wrap: anywhere;
 }
 
 #reset {

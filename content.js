@@ -1,4 +1,4 @@
-const { setConfirmationEnabled, eventNotice, advanceEventNotice } = (() => {
+const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() => {
   const checkboxSelector = 'input[type="checkbox"][x-model="confirmed"][autocomplete="off"]:enabled';
   const nextButtonSelector = 'p#js_close_btn.btn_03[x-bind="nextButton"]';
   const popupSelector = '[x-bind="popup"], .page_popup, [x-data="confirmPopup"], dialog, [role="dialog"]';
@@ -7,9 +7,16 @@ const { setConfirmationEnabled, eventNotice, advanceEventNotice } = (() => {
   let enabled = false;
   let scheduled = false;
 
-  // 監視中は通常の自動確認を有効にせず、イベント詳細のお知らせだけを扱う。
+  function confirmation(root, input, button, checkbox = input) {
+    const action = input.checked ? button : checkbox;
+    const handled = advanced.has(input) || advanced.has(button) || (!input.checked && handledInputs.has(input));
+    const clickable = !handled && jraPage.visible(action) && !jraPage.disabled(action);
+    return { root, input, button, action: clickable ? action : null };
+  }
+
+  // 監視中は通常の自動確認を有効にせず、画面ごとに対象を特定する。
   function eventNotice(eventId) {
-    const { visible, only, label, blocked, disabled, loggedIn } = jraPage;
+    const { visible, only, label, blocked, loggedIn } = jraPage;
     if (!eventId || window !== window.top || eventIdFromUrl(location.href) !== eventId) return null;
     const notices = [...document.querySelectorAll(".page_popup_inner")].filter(visible);
     if (notices.length !== 1) return null;
@@ -27,20 +34,30 @@ const { setConfirmationEnabled, eventNotice, advanceEventNotice } = (() => {
           confirmation: label(input.parentElement), next: label(button)
         }) || loggedIn(label(document.body)) === false) return null;
 
-    const target = input.checked ? button : input;
-    const handled = advanced.has(input) || advanced.has(button) || (!input.checked && handledInputs.has(input));
-    const action = !handled && visible(target) && !disabled(target) ? target : null;
-    return { root, input, button, action };
+    return confirmation(root, input, button);
   }
 
-  function advanceEventNotice(eventId, expected) {
-    const current = eventNotice(eventId);
+  function seatNotice(root) {
+    const { visible, only, label, blocked, loggedIn } = jraPage;
+    if (!visible(root)) return null;
+    const input = only(root, 'input[type="checkbox"]');
+    const button = only(root, nextButtonSelector);
+    if (!input?.matches(checkboxSelector) || !button || label(button) !== "次へ進む" ||
+        blocked(input) || blocked(button) || loggedIn(label(document.body)) === false) return null;
+    // 装飾用に入力欄が隠れている場合も、同じ確認欄に結び付いたラベルだけを押す。
+    const caption = input.labels?.[0] ?? input.parentElement;
+    if (!root.contains(caption) || !/^(上記の)?注意事項を確認しました。?$/.test(label(caption))) return null;
+    const checkbox = !visible(input) && caption.control === input ? caption : input;
+    return confirmation(root, input, button, checkbox);
+  }
+
+  function advanceNotice(current, expected) {
     if (!current?.action || current.root !== expected.root || current.action !== expected.action ||
         current.input !== expected.input || current.button !== expected.button) return;
     const { input, button, action } = current;
     action.scrollIntoView({ block: "center", behavior: "instant" });
     if (!jraPage.hitTest(action)) return;
-    if (action === input) {
+    if (action !== button) {
       handledInputs.add(input);
     } else {
       advanced.add(input);
@@ -107,5 +124,5 @@ const { setConfirmationEnabled, eventNotice, advanceEventNotice } = (() => {
     enabled = value;
     if (enabled) scheduleCheck();
   }
-  return { setConfirmationEnabled, eventNotice, advanceEventNotice };
+  return { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice };
 })();

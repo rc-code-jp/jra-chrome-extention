@@ -98,7 +98,7 @@ async function clickOnce(tabId, documentId, state) {
     const seat = reception && !interrupted(id) ? {
       step: "open", eventId, reception, sourceDocumentId: documentId, expiresAt: Date.now() + SEAT_TRANSITION_TIMEOUT_MS
     } : null;
-    await finish(tabId, id, "done", "指定席の「残席発売」をクリックしました。注意事項が出たら確認し、「次へ進む」を押してください。", seat);
+    await finish(tabId, id, "done", "指定席の「残席発売」をクリックしました。", seat);
   } else if (result?.error) {
     await finish(tabId, id, "error", result.error);
   } else {
@@ -127,7 +127,7 @@ async function openSeatOnce(tabId, state, sender, navigate) {
   if (result?.clicked && result.waiting) {
     const next = { ...state, seat: { ...amount, name: result.name } };
     if (interrupted(state.id)) return cancelSeat(tabId, next);
-    return save(tabId, { ...next, message: state.message + ` 「${result.name}」を開きました。` });
+    return save(tabId, { ...next, message: state.message + ` 「${result.name}」を開きました。注意事項を自動で確認し、「1席」を待ちます。` });
   }
   const outcome = result?.clicked
     ? `「${result.name}」に「1席」が見つからないため、席数を選択せず終了しました。`
@@ -135,25 +135,29 @@ async function openSeatOnce(tabId, state, sender, navigate) {
   await save(tabId, { ...consumed, message: state.message + " " + outcome });
 }
 
+async function canContinueSeat(tabId, state, sender) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return !interrupted(state.id) && tab?.url === sender.url && !tab.pendingUrl && !tab.discarded &&
+    Date.now() < state.seat.expiresAt;
+}
+
 async function selectAmountOnce(tabId, state, sender) {
   const seat = state.seat;
   const unknown = "「1席」のクリック結果を確認できません。再試行せず、画面を確認してください。";
   // 遷移で応答が失われても再度送信しない。確認操作の保護は維持する。
-  await save(tabId, { id: state.id, phase: "unknown", message: unknown });
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (interrupted(state.id) || tab?.url !== sender.url || tab.pendingUrl || tab.discarded ||
-      Date.now() >= seat.expiresAt) return cancelSeat(tabId, state);
+  const consumed = { ...state, seat: null, phase: "unknown", message: unknown };
+  await save(tabId, consumed);
+  if (!await canContinueSeat(tabId, state, sender)) return cancelSeat(tabId, state);
   const result = await sendToTab(tabId, {
     type: "clickAmount", token: seat.token,
     expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)
   }, sender.documentId);
   if (result?.error) return cancelSeat(tabId, state);
   const final = {
-    id: state.id, phase: result?.clicked ? "amountClicked" : "unknown",
-    message: result?.clicked ? `「${seat.name}」の「1席」をクリックしました。以降は手動で操作してください。` : unknown
+    ...consumed, phase: "amountClicked",
+    message: `「${seat.name}」の「1席」をクリックしました。以降は手動で操作してください。`
   };
-  await save(tabId, final);
-  notify(tabId, final, "amount");
+  await saveAndNotify(tabId, result?.clicked ? final : consumed, "amount");
 }
 
 async function handle(message, sender, popup) {
@@ -172,6 +176,10 @@ async function handle(message, sender, popup) {
     return;
   }
   if (manualGuard) {
+    if (message.type === "dismissAlert" && state?.id === manualGuard && state.pageAlert && state.pageAlert.id === message.id) {
+      await storage.set({ [tabId]: { ...state, pageAlert: null } });
+      return { ok: true };
+    }
     if (state?.seat && state.id === manualGuard) {
       const seat = state.seat;
       if (message.type === "ready" && seat.step === "open") {
@@ -179,9 +187,21 @@ async function handle(message, sender, popup) {
       } else if (message.type === "ready" && seat.documentId !== sender.documentId) {
         await cancelSeat(tabId, state);
       } else if (canSelectAmount(seat, sender, message.token, Date.now())) {
+        if (message.type === "seatNotice") {
+          return { ok: await canContinueSeat(tabId, state, sender) };
+        }
+        if (message.type === "seatReminder" && !seat.reminded && await canContinueSeat(tabId, state, sender)) {
+          await saveAndNotify(tabId, {
+            ...state, seat: { ...seat, reminded: true },
+            message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
+          }, "reminder");
+        }
         if (message.type === "amountCancel") await cancelSeat(tabId, state);
         if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
       }
+    }
+    if (message.type === "ready" && state?.id === manualGuard && state.pageAlert) {
+      return { manual: true, pageAlert: state.pageAlert };
     }
     return { manual: true };
   }
@@ -234,7 +254,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // テスト通知は監視状態を読み書きせず、監視操作の順番にも影響させない。
   if (message.type === "testNotification") {
     if (!popup) return;
-    sendTicketNotification(`test-notification-${crypto.randomUUID()}`, "テスト通知", "これは動作確認用のテスト通知です。")
+    const id = `test-notification-${crypto.randomUUID()}`;
+    const title = "テスト通知";
+    const body = "これは動作確認用のテスト通知です。";
+    if (Number.isInteger(message.tabId)) {
+      sendPageAlert(message.tabId, { id, title, message: body, test: true });
+    }
+    sendTicketNotification(id, title, body)
       .then(respond, () => respond({ error: "テスト通知を送信できませんでした。" }));
     return true;
   }
