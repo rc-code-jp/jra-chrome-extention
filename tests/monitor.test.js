@@ -10,6 +10,7 @@ async function monitorPage() {
   const messages = [];
   const listeners = {};
   let timer;
+  let elapsed = 0;
   let reloads = 0;
   const runtime = {
     id: "test",
@@ -38,7 +39,8 @@ async function monitorPage() {
     ticketAlert: { isTarget: () => false },
     seatAmount: { userAction() {} },
     inspectJraSale: () => ({ wait: "満席" }),
-    setTimeout(callback) { timer = callback; },
+    Date: { now: () => elapsed },
+    setTimeout(callback, delay) { timer = { callback, delay }; },
     clearTimeout() { timer = null; }
   });
   for (const file of ["settings.js", "policy.js", "page.js", "content.js", "monitor.js"]) {
@@ -48,9 +50,11 @@ async function monitorPage() {
   return {
     runtime, messages,
     get reloads() { return reloads; },
+    get elapsed() { return elapsed; },
     async tick() {
-      const callback = timer;
+      const { callback, delay } = timer;
       timer = null;
+      elapsed += delay;
       await callback();
     },
     logout() {
@@ -63,12 +67,13 @@ async function monitorPage() {
   };
 }
 
-test("監視中のページは更新の許可を受けてから一度だけ再読み込みする", async () => {
+test("満席なら監視開始から5秒後に更新の許可を受けて一度だけ再読み込みする", async () => {
   const page = await monitorPage();
   await page.tick();
   assert.equal(page.reloads, 0);
   await page.tick();
   assert.deepEqual(page.messages, ["ready", "wait", "reload"]);
+  assert.equal(page.elapsed, 5_000);
   assert.equal(page.reloads, 1);
 });
 

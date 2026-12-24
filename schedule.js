@@ -35,10 +35,10 @@ const inspectJraSale = (() => {
     const button = getSaleButton();
     if (!visible(button)) return { error: "3番目の「指定席 → 残席発売」とボタンを一意に確認できません。" };
     const text = label(button);
-    if (text === "満席") return { wait: "満席です。約10秒ごとに更新します。" };
+    if (text === "満席") return { wait: "満席です。約5秒ごとに更新します。" };
 
     if (disabled(button)) {
-      return { wait: "残席発売のボタンは無効です。約10秒ごとに更新します。" };
+      return { wait: "残席発売のボタンは無効です。約5秒ごとに更新します。" };
     }
     // 無効な「満席」にも onclick がある。文言・遷移先・動作をすべて確認する。
     const target = button.target || document.querySelector("base[target]")?.target;
