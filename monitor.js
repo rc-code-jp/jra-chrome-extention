@@ -15,10 +15,16 @@
     setConfirmationEnabled(false);
   }
 
+  function nextRefreshAt(now) {
+    // 読み込み時間によるずれが積み重ならないよう、毎回端末の時計に合わせる。
+    const target = now - (now % 60_000) + REFRESH_SECOND * 1_000;
+    return target > now ? target : target + 60_000;
+  }
+
   function start(state) {
     cancel();
     watch = state;
-    const deadline = Date.now() + REFRESH_INTERVAL_MS;
+    const deadline = nextRefreshAt(Date.now());
     const schedule = () => {
       if (watch === state) timer = setTimeout(() => inspect(state, deadline), 800);
     };
@@ -74,7 +80,10 @@
         return interrupt(state, "監視の継続を確認できませんでした。");
       }
       if (deadline) {
-        timer = setTimeout(() => inspect(state), Math.max(0, deadline - Date.now()));
+        // 読み込みやお知らせの確認中に更新対象の秒が過ぎたら、次の分まで待つ。
+        const now = Date.now();
+        const next = now >= deadline + 1_000 ? nextRefreshAt(now) : deadline;
+        timer = setTimeout(() => inspect(state), Math.max(0, next - now));
       } else {
         location.reload();
         timer = setTimeout(() => interrupt(state, "ページを更新できませんでした。"), 15_000);

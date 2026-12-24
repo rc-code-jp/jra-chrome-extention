@@ -1,5 +1,6 @@
 // 定期更新は表示中のページ側で行い、ワーカーの常駐には依存しない。
-const REFRESH_INTERVAL_MS = 5_000;
+const REFRESH_SECOND = 5;
+const REFRESH_TIME_LABEL = `毎分${String(REFRESH_SECOND).padStart(2, "0")}秒`;
 const MONITOR_TIMEOUT_MS = 90_000;
 const CLICK_TIMEOUT_MS = 3_000;
 // 受付直後の遷移にだけ「おまかせ席選択」を許可する。
