@@ -82,7 +82,7 @@ const ticketAlert = (() => {
     const { id, test } = current;
     dismissed = id;
     hide();
-    if (!test) chrome.runtime.sendMessage({ type: "dismissAlert", id }).catch(() => {});
+    if (!test) extensionContext.send({ type: "dismissAlert", id }).catch(() => {});
   });
 
   return { show, hide, isTarget: event => event.target === host };

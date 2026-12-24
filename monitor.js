@@ -27,7 +27,7 @@
   }
 
   function report(state, type, reason) {
-    return chrome.runtime.sendMessage({ type, token: state.token, reason });
+    return extensionContext.send({ type, token: state.token, reason });
   }
 
   function interrupt(state, reason) {
@@ -38,6 +38,7 @@
 
   async function inspect(state, deadline, pendingNotice) {
     if (watch !== state) return;
+    if (!extensionContext.active()) return cancel();
     try {
       const notice = eventNotice(state.eventId);
       if (notice || (pendingNotice && jraPage.blocked())) {
@@ -111,7 +112,7 @@
     const control = event.target.closest?.('a, button, [role="button"], [onclick], input[type="submit"], input[type="button"]');
     if (control && (control.innerText || control.value || "").replace(/\s+/g, "") === "ログアウト") {
       if (watch) cancel();
-      chrome.runtime.sendMessage({ type: "logout" }).catch(() => {});
+      extensionContext.send({ type: "logout" }).catch(() => {});
       return;
     }
     if (!watch) return;
@@ -176,7 +177,7 @@
     const navigate = !restored && navigation === "navigate";
     allowSeat = navigate;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await chrome.runtime.sendMessage({ type: "ready", reload, navigate }).catch(() => null);
+      const result = await extensionContext.send({ type: "ready", reload, navigate }).catch(() => null);
       if (current !== generation) return;
       if (typeof result?.manual === "boolean") {
         allowSeat = false;

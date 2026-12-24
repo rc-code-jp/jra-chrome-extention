@@ -14,7 +14,7 @@ const seatAmount = (() => {
     if (!pending) return;
     const { token } = pending.seat;
     cancel();
-    chrome.runtime.sendMessage({ type: "amountCancel", token }).catch(() => {});
+    extensionContext.send({ type: "amountCancel", token }).catch(() => {});
   }
 
   function sameModal({ seat, row, radio, radioId, button, modal, name }) {
@@ -68,13 +68,13 @@ const seatAmount = (() => {
     target.noticeSince ??= Date.now();
     if (!target.reminded && Date.now() - target.noticeSince >= SEAT_NOTICE_REMINDER_MS) {
       target.reminded = true;
-      chrome.runtime.sendMessage({ type: "seatReminder", token: seat.token }).catch(() => {});
+      extensionContext.send({ type: "seatReminder", token: seat.token }).catch(() => {});
     }
     if (target.manual || !sameLink(target)) return;
     const expected = seatNotice(notice);
     if (!expected?.action || !sameControls(target, expected)) return;
     const until = Date.now() + CLICK_TIMEOUT_MS;
-    const result = await chrome.runtime.sendMessage({ type: "seatNotice", token: seat.token });
+    const result = await extensionContext.send({ type: "seatNotice", token: seat.token });
     if (pending !== target || target.manual || !result?.ok || Date.now() >= until ||
         amountState(target) !== "notice" || !sameLink(target)) return;
     advanceNotice(seatNotice(notice), expected);
@@ -83,17 +83,19 @@ const seatAmount = (() => {
   async function check() {
     const target = pending;
     if (!target) return;
+    if (!extensionContext.active()) return cancel();
     try {
       target.notice ??= only(target.modal, noticeSelector);
       const state = amountState(target);
       if (state === "stop") return stop();
       if (state === "notice" && visible(target.notice)) {
         await confirmNotice(target);
+        if (!extensionContext.active()) return cancel();
       } else if (state === "ready") {
         // 許可は一度しか使えない。リンクが押せる位置に出てから依頼する。
         target.link.scrollIntoView({ block: "center", behavior: "instant" });
         if (hitTest(target.link)) {
-          await chrome.runtime.sendMessage({ type: "amountReady", token: target.seat.token });
+          await extensionContext.send({ type: "amountReady", token: target.seat.token });
           if (pending === target) cancel();
           return;
         }

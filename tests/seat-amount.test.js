@@ -58,6 +58,7 @@ function seatPage() {
   };
   const seat = { eventId: "202611130000009039", reception: "0920", token: "token", expiresAt: 120000 };
   const runtime = {
+    id: "test",
     async sendMessage({ type, token }) {
       messages.push(type);
       if (type === "amountReady") return amount.click({ token, expiresAt: now + 3000 });
@@ -99,6 +100,22 @@ test("注意事項を1回チェックし、次へ進むボタンの有効化と�
   await tick(1250);
   assert.deepEqual(clicks, ["確認", "次へ", "1席"]);
   assert.deepEqual(messages, ["seatNotice", "seatNotice", "amountReady"]);
+});
+
+test("確認許可の応答前に拡張が無効になったら、古い許可で確認欄や1席を押さない", async () => {
+  const page = seatPage();
+  const send = page.runtime.sendMessage;
+  page.runtime.sendMessage = message => {
+    const result = send(message);
+    delete page.runtime.id;
+    return result;
+  };
+  await page.tick(250);
+  page.notice.visible = false;
+  await page.tick(500);
+  assert.deepEqual(page.messages, ["seatNotice"]);
+  assert.deepEqual(page.clicks, []);
+  assert.ok(page.amount.click({ token: "token", expiresAt: 3000 }).error);
 });
 
 test("同じ注意事項を手動でチェックした場合も、有効になった「次へ進む」から1席まで進む", async () => {
