@@ -166,11 +166,11 @@ async function selectAmountOnce(tabId, state, sender) {
     expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)
   }, sender.documentId);
   if (result?.error) return cancelSeat(tabId, state, result.error);
-  const final = {
+  if (!result?.clicked) return;
+  await saveSeatResult(tabId, {
     ...consumed, phase: "amountClicked",
-    message: `「${seat.name}」の「1席」をクリックしました。以降は手動で操作してください。`
-  };
-  await saveAndNotify(tabId, result?.clicked ? final : consumed, "amount");
+    message: `「${seat.name}」の「1席」をクリックしました。申込・購入は手動で進めてください。`
+  }, seat);
 }
 
 async function handle(message, sender, popup) {
@@ -180,11 +180,16 @@ async function handle(message, sender, popup) {
 
   const { id: tabId, openerTabId } = sender.tab;
   const { states, manualGuard } = context;
-  const state = states[tabId];
+  let state = states[tabId];
   if (message.type === "logout") {
     for (const [key, item] of Object.entries(states)) {
       if (isMonitoring(item)) await fail(Number(key), "ログアウト操作を検出したため停止しました。");
       if (item.seat) await cancelSeat(Number(key), item);
+      if (item.pageAlert?.seat) {
+        // 再ログインして同じ受付を開いても、前の通知で自動確認しない。
+        await storage.set({ [key]: { ...item, pageAlert: null } });
+        chrome.tabs.sendMessage(Number(key), { type: "dismissAlert", id: item.pageAlert.id }).catch(() => {});
+      }
     }
     return;
   }
@@ -203,15 +208,17 @@ async function handle(message, sender, popup) {
         if (message.type === "seatNotice") {
           return { ok: await canContinueSeat(tabId, state, sender) };
         }
-        if (message.type === "seatReminder" && !seat.reminded && await canContinueSeat(tabId, state, sender)) {
-          await saveAndNotify(tabId, {
-            ...state, seat: { ...seat, reminded: true },
+        if (message.type === "noticeWaiting" && !seat.noticeWaiting && await canContinueSeat(tabId, state, sender)) {
+          await save(tabId, {
+            ...state, seat: { ...seat, noticeWaiting: true },
             message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
-          }, "reminder");
+          });
         }
         if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
         if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
       }
+      // 初期化中に席数選択が終わった場合も、同じ受付通知に確認対象を引き継ぐ。
+      if (message.type === "ready") state = (await storage.get(String(tabId)))[tabId];
     }
     if (message.type === "ready" && state?.id === manualGuard && state.pageAlert) {
       return { manual: true, pageAlert: state.pageAlert };

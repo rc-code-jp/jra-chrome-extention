@@ -54,6 +54,23 @@ const seatAmount = (() => {
     return { link };
   }
 
+  // 受付通知中に開いた席は注意事項だけを扱い、席数選択は開始しない。
+  function noticeForAlert(seat) {
+    if (pending) return null;
+    const opened = seatSelection.openedSeat(seat);
+    if (!opened) return null;
+    const { radio, row } = opened;
+    const modal = only(radio.parentElement, modalSelector);
+    if (!visible(modal) || modal.closest("li") !== row) return null;
+    const notice = only(modal, noticeSelector);
+    if (!notice?.matches('.is_show[x-bind="popup"]') || !visible(notice)) return null;
+    const title = only(notice, ":scope > .page_popup_inner > .tit_info > h2");
+    if (!visible(title) || label(title) !== "お知らせ") return null;
+    const controls = only(notice, ":scope > .page_popup_inner > .page_popup_close_btn");
+    if (!visible(controls) || resolveLink({ modal, radioId: radio.id }).error) return null;
+    return seatNotice(controls);
+  }
+
   function amountState(target) {
     const { seat, row, radio } = target;
     if (Date.now() >= seat.expiresAt) return { error: "「1席」の選択が時間切れになりました。" };
@@ -74,7 +91,7 @@ const seatAmount = (() => {
     const { link, error } = resolveLink(target);
     if (error) return { error };
     // 「1席」は注意事項の背後にもある。is_show が外れた後も閉じる演出が終わるまで待つ。
-    if (notice?.classList.contains("is_show")) return { status: "notice", link };
+    if (notice?.classList.contains("is_show")) return { status: "notice" };
     if (!link || visible(notice) || !visible(modal) || !visible(link)) return { status: "wait" };
     if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
     if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
@@ -89,14 +106,15 @@ const seatAmount = (() => {
     return controls.input === target.controls.input && controls.button === target.controls.button;
   }
 
-  async function confirmNotice(target, link) {
+  async function confirmNotice(target) {
     const { notice, seat } = target;
     target.noticeSince ??= Date.now();
-    if (!target.reminded && Date.now() - target.noticeSince >= SEAT_NOTICE_REMINDER_MS) {
-      target.reminded = true;
-      extensionContext.send({ type: "seatReminder", token: seat.token }).catch(() => {});
+    if (!target.noticeWaiting && Date.now() - target.noticeSince >= SEAT_NOTICE_WAIT_MS) {
+      target.noticeWaiting = true;
+      extensionContext.send({ type: "noticeWaiting", token: seat.token }).catch(() => {});
     }
-    if (target.manual || !link) return;
+    // 注意事項を閉じてから席数のリンクが追加される場合もある。
+    if (target.manual) return;
     const expected = seatNotice(notice);
     if (!expected?.action || !sameControls(target, expected)) return;
     const until = Date.now() + CLICK_TIMEOUT_MS;
@@ -104,7 +122,7 @@ const seatAmount = (() => {
     if (pending !== target || target.manual || !result?.ok || Date.now() >= until) return;
     const current = amountState(target);
     if (current.error) return stop(current.error);
-    if (current.status !== "notice" || !current.link) return;
+    if (current.status !== "notice") return;
     advanceNotice(seatNotice(notice), expected);
   }
 
@@ -116,7 +134,7 @@ const seatAmount = (() => {
       const { status, link, error } = amountState(target);
       if (error) return stop(error);
       if (status === "notice" && visible(target.notice)) {
-        await confirmNotice(target, link);
+        await confirmNotice(target);
         if (!extensionContext.active()) return cancel();
       } else if (status === "ready") {
         // 許可は一度しか使えない。リンクが押せる位置に出てから依頼する。
@@ -175,5 +193,5 @@ const seatAmount = (() => {
     pending.manual = false;
   }
   document.addEventListener("change", userAction, true);
-  return { begin, click, cancel, userAction };
+  return { begin, click, cancel, userAction, noticeForAlert };
 })();

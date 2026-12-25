@@ -40,8 +40,8 @@ async function render() {
 
   const targetId = canStop ? pendingSeat?.eventId ?? state.eventId : eventId;
   target.textContent = targetId ? `対象イベント ${targetId}` : "";
-  statusLabel.className = pendingSeat?.reminded || ["error", "unknown", "amountFailed"].includes(state?.phase) ? "warning" : "";
-  statusLabel.textContent = pendingSeat?.reminded ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
+  statusLabel.className = pendingSeat?.noticeWaiting || ["error", "unknown", "amountFailed"].includes(state?.phase) ? "warning" : "";
+  statusLabel.textContent = pendingSeat?.noticeWaiting ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
     state?.phase === "amountFailed" ? "「1席」を選択できませんでした" :
     state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
     running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
@@ -62,12 +62,13 @@ async function render() {
   reset.hidden = !showReset;
   reset.disabled = busy;
   reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
-  note.textContent = pendingSeat?.reminded
+  note.textContent = pendingSeat?.noticeWaiting
     ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
-    : pendingSeat ? "自動で開いた席の注意事項だけを確認します。10秒たっても閉じない場合は、もう一度通知します。申込・購入は手動です。"
+    : pendingSeat ? "自動で開いた席の注意事項だけを確認します。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
     : canStart && state ? `「監視を開始」を押すと、${guarded ? "全タブ" : "このタブ"}の手動操作モードを解除し、すぐにページを更新します。申込・購入を終えてから開始してください。`
+    : guarded && state?.pageAlert?.seat ? "受付通知が出ているタブでは、同じ受付の「おまかせ席選択」の注意事項だけを自動で確認します。席数選択・申込・購入は手動です。"
     : guarded ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
-    : running ? "イベント詳細のお知らせと、選択した席の注意事項を自動で確認します。受付と「1席」のクリック時に通知します。"
+    : running ? "イベント詳細のお知らせと、選択した席の注意事項を自動で確認します。通知は受付時の1回だけです。"
     : state ? "このタブで確認欄と「次へ進む」を休止中です。解除後は次の読み込みから通常に戻ります。"
     : instructions;
 }

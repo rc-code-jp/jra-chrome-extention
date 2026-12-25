@@ -126,6 +126,26 @@ test("席数画面や「1席」が遅れて表示されても、同じ席種の�
   }
 });
 
+test("「1席」の描画を待たずに注意事項を確認し、閉じた後に現れた「1席」を一度だけ押す", async () => {
+  const page = seatPage({ delayLink: true });
+  page.button.disabled = true;
+  await page.tick(250);
+  await page.tick(500);
+  assert.deepEqual(page.clicks, ["確認"]);
+  page.button.disabled = false;
+  await page.tick(750);
+  await page.tick(1000);
+  assert.deepEqual(page.clicks, ["確認", "次へ"]);
+  page.removeNotice();
+  await page.tick(1250);
+  assert.deepEqual(page.messages, ["seatNotice", "seatNotice"]);
+  page.redraw();
+  await page.tick(1500);
+  await page.tick(1750);
+  assert.deepEqual(page.clicks, ["確認", "次へ", "1席"]);
+  assert.deepEqual(page.messages, ["seatNotice", "seatNotice", "amountReady"]);
+});
+
 test("注意事項を閉じた後、再描画中に一度消えた「1席」を再取得する", async () => {
   const page = seatPage();
   await page.tick(250);
@@ -359,7 +379,7 @@ test("1席のクリック許可を待つ間に画面が変わったら、クリ�
   }
 });
 
-test("注意事項が10秒間閉じなければ1回だけ再通知し、チェック済みの欄を外さない", async () => {
+test("注意事項が10秒間閉じなければ確認待ちを一度だけワーカーへ報告し、チェック済みの欄を外さない", async () => {
   const { tick, input, messages, clicks } = seatPage();
   input.checked = true;
   await tick(250);
@@ -367,7 +387,7 @@ test("注意事項が10秒間閉じなければ1回だけ再通知し、チェ�
   assert.deepEqual(messages, ["seatNotice"]);
   await tick(10250);
   await tick(30250);
-  assert.deepEqual(messages, ["seatNotice", "seatReminder"]);
+  assert.deepEqual(messages, ["seatNotice", "noticeWaiting"]);
   assert.deepEqual(clicks, ["次へ"]);
 });
 

@@ -159,6 +159,12 @@
       case "pageAlert":
         ticketAlert.show(message.alert);
         return respond({ ok: true });
+      case "allowSeatNotice":
+        ticketAlert.allowSeatNotice(message.id, message.seat);
+        return respond({ ok: true });
+      case "dismissAlert":
+        ticketAlert.hide(message.id);
+        return respond({ ok: true });
       case "start":
         if (!initialized || watch || eventIdFromUrl(location.href) !== message.eventId) {
           return respond({ ok: false });
@@ -183,7 +189,6 @@
         return respond(seatAmount.click(message));
       case "cancelAmount":
         seatAmount.cancel();
-        if (message.reminderId) ticketAlert.hide(message.reminderId);
         return respond({ ok: true });
     }
   });

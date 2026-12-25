@@ -46,8 +46,10 @@ const jraPage = (() => {
 
   function hitTest(node) {
     const rect = node.getBoundingClientRect();
-    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return node.contains(hit);
+    // 拡張の通知だけを除外し、その下にサイト側の別の要素があれば操作しない。
+    const stack = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const hit = stack.find(element => element !== ticketAlert.host);
+    return !!hit && node.contains(hit);
   }
 
   return { normalize, label, only, visible, loggedIn, blocked, disabled, hitTest };

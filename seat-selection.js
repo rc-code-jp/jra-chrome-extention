@@ -14,7 +14,7 @@ const seatSelection = (() => {
     return isEligibleSeat(name, row.textContent + descriptions, stock) ? name : null;
   }
 
-  function seatInRow(row) {
+  function seatInRow(row, opened = false) {
     const name = eligibleName(row);
     if (!name) return null;
     const button = only(row, ':scope > .modal_box label.btn_01[x-bind="popupTrigger"][for]');
@@ -25,10 +25,20 @@ const seatSelection = (() => {
     const radio = button.control;
     if (!/^modal_open_[0-9]+$/.test(button.htmlFor) ||
         !radio?.matches('input.modal_open[type="radio"][name="modal_trigger"]:enabled') ||
-        radio !== button.previousElementSibling || radio.checked ||
+        radio !== button.previousElementSibling || radio.checked !== opened ||
         radio.matches('[aria-disabled="true" i], [onclick], [inert], .btn_off, .disabled, .aspNetDisabled') ||
         only(document, `[id="${button.htmlFor}"]`) !== radio) return null;
     return { name, button, radio, row };
+  }
+
+  function openedSeat(seat) {
+    if (window !== window.top || !isSeatDestination(seat, location.href)) return null;
+    const radio = only(document, "input.modal_open:checked");
+    const row = radio?.closest("li");
+    const list = only(document, "ul.seat_list.seat_kind_select");
+    if (!row || !list || row.closest("ul") !== list) return null;
+    const opened = seatInRow(row, true);
+    return opened?.radio === radio ? opened : null;
   }
 
   function firstSeat(seat) {
@@ -59,5 +69,5 @@ const seatSelection = (() => {
     return { clicked: true, ...current };
   }
 
-  return { openFirstSeat, eligibleName };
+  return { openFirstSeat, openedSeat, eligibleName };
 })();

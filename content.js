@@ -28,13 +28,14 @@ const extensionContext = (() => {
   return { active, send };
 })();
 
-const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() => {
+const { setConfirmationEnabled, setAlertSeat, eventNotice, seatNotice, advanceNotice } = (() => {
   const checkboxSelector = 'input[type="checkbox"][x-model="confirmed"][autocomplete="off"]:enabled';
   const nextButtonSelector = 'p#js_close_btn.btn_03[x-bind="nextButton"]';
   const popupSelector = '[x-bind="popup"], .page_popup, [x-data="confirmPopup"], dialog, [role="dialog"]';
   const handledInputs = new WeakSet();
   const advanced = new WeakSet();
   let enabled = false;
+  let alertSeat;
   let scheduled = false;
 
   function confirmation(root, input, button, checkbox = input) {
@@ -81,7 +82,7 @@ const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() =
     return confirmation(root, input, button, checkbox);
   }
 
-  function advanceNotice(current, expected) {
+  function advanceNotice(current, expected = current) {
     if (!current?.action || current.root !== expected.root || current.action !== expected.action ||
         current.input !== expected.input || current.button !== expected.button) return;
     const { input, button, action } = current;
@@ -98,8 +99,16 @@ const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() =
 
   function checkConfirmedInputs() {
     scheduled = false;
+    if (!extensionContext.active()) {
+      enabled = false;
+      alertSeat = null;
+      return;
+    }
+    if (alertSeat) {
+      if (jraPage.visible(ticketAlert.host)) advanceNotice(seatAmount.noticeForAlert(alertSeat));
+      return;
+    }
     if (!enabled) return;
-    if (!extensionContext.active()) return setConfirmationEnabled(false);
     const inputs = document.querySelectorAll(checkboxSelector);
     for (const input of inputs) {
       const popup = input.closest(popupSelector);
@@ -132,7 +141,7 @@ const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() =
   }
 
   function scheduleCheck() {
-    if (!enabled || scheduled) return;
+    if ((!enabled && !alertSeat) || scheduled) return;
     scheduled = true;
     requestAnimationFrame(checkConfirmedInputs);
   }
@@ -149,11 +158,25 @@ const { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice } = (() =
     ]
   });
   // ラジオボタンで座席のポップアップを開く場合、属性の変更は発生しない。
-  document.addEventListener("change", scheduleCheck, true);
+  document.addEventListener("change", event => {
+    if (alertSeat && event.isTrusted && !event.target.checked && event.target.matches(checkboxSelector)) {
+      handledInputs.add(event.target);
+    }
+    scheduleCheck();
+  }, true);
+  // 開き始めの透明なモーダルは、表示アニメーションが終わってから再確認する。
+  document.addEventListener("animationend", () => { if (alertSeat) scheduleCheck(); }, true);
+  document.addEventListener("transitionend", () => { if (alertSeat) scheduleCheck(); }, true);
+
+  function setAlertSeat(seat) {
+    alertSeat = seat;
+    if (alertSeat) scheduleCheck();
+  }
+
   // 監視の有無を確認するまで、遷移直後の画面でも自動操作しない。
   function setConfirmationEnabled(value) {
     enabled = value;
     if (enabled) scheduleCheck();
   }
-  return { setConfirmationEnabled, eventNotice, seatNotice, advanceNotice };
+  return { setConfirmationEnabled, setAlertSeat, eventNotice, seatNotice, advanceNotice };
 })();

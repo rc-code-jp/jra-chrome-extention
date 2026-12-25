@@ -62,6 +62,7 @@ const ticketAlert = (() => {
 
   function hide(id) {
     if (id && current?.id !== id) return;
+    setAlertSeat(null);
     host.remove();
     current = null;
   }
@@ -74,6 +75,11 @@ const ticketAlert = (() => {
     if (!host.isConnected) document.documentElement.append(host);
     root.querySelector("strong").textContent = alert.title;
     root.querySelector("span").textContent = alert.message;
+    setAlertSeat(alert.test ? null : alert.seat);
+  }
+
+  function allowSeatNotice(id, seat) {
+    if (current && !current.test && current.id === id) setAlertSeat(seat);
   }
 
   root.querySelector("button").addEventListener("click", event => {
@@ -85,5 +91,5 @@ const ticketAlert = (() => {
     if (!test) extensionContext.send({ type: "dismissAlert", id }).catch(() => {});
   });
 
-  return { show, hide, isTarget: event => event.target === host };
+  return { show, hide, allowSeatNotice, host, isTarget: event => event.target === host };
 })();

@@ -5,13 +5,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { worker } = require("./worker.js");
 
-test("残席発売・席数選択・テストは通知ごとに同じ音を1回依頼し、標準音は鳴らさない", async () => {
+test("次の監視や手動のテスト通知では、それぞれ1回音を依頼し、標準音は鳴らさない", async () => {
   const { context, sendTest, sounds, notices, documents } = worker();
   await Promise.all([
-    context.saveAndNotify(1, { id: "a", phase: "done", message: "残席発売" }, "entry"),
-    context.saveAndNotify(1, { id: "a", phase: "amountClicked", message: "1席" }, "amount"),
+    context.finish(1, "a", "done", "残席発売"),
     sendTest()
   ]);
+  await context.finish(1, "b", "done", "次の監視");
   assert.equal((await sendTest()).ok, true);
   assert.equal(documents.length, 1);
   assert.equal(documents[0].reasons[0], "AUDIO_PLAYBACK");
@@ -19,7 +19,7 @@ test("残席発売・席数選択・テストは通知ごとに同じ音を1回�
   assert.equal(notices.length, 4);
   assert.ok(notices.every(notice => notice.silent === true));
   assert.equal(new Set(notices.map(notice => notice.id)).size, 4);
-  assert.match(notices[2].id, /^test-notification-/);
+  assert.match(notices[3].id, /^test-notification-/);
 });
 
 test("対象ページからのテスト通知の依頼は無視する", () => {
@@ -90,56 +90,72 @@ async function startMonitor() {
   };
 }
 
-test("監視中の受付と「1席」のクリックでそれぞれ「済」と通知・再生依頼がそろう", async () => {
-  const { found, status, report, badges, notices, sounds, commands } = await startMonitor();
-  await found();
-  assert.equal(badges.at(-1), "済");
+function assertSingleNotification({ notices, sounds, pageAlerts }) {
   assert.equal(notices.length, 1);
   assert.match(notices[0].message, /残席発売/);
-  assert.equal(sounds.length, 1);
-  await report("ready");
-  assert.equal((await report("seatNotice")).ok, true);
-  assert.equal((await report("seatNotice")).ok, true);
-  await report("amountReady");
-  await report("amountReady");
-  assert.equal((await status()).state.phase, "amountClicked");
+  assert.deepEqual(sounds, ["playNotificationSound"]);
+  assert.equal(pageAlerts.length, 1);
+  assert.match(pageAlerts[0].title, /残席発売/);
+  assert.equal(pageAlerts[0].id, notices[0].id);
+}
+
+test("受付時に1回だけ通知し、確認待ちや「1席」のクリック後も同じ帯を維持する", async () => {
+  const monitor = await startMonitor();
+  const { found, status, report, badges, pageAlerts, commands } = monitor;
+  await found();
+  await found();
   assert.equal(badges.at(-1), "済");
-  assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount"]);
-  assert.equal(notices.length, 2);
-  assert.match(notices[1].message, /「1席」/);
-  assert.equal(sounds.length, 2);
-});
-
-test("ページ上部の通知は同じタブの遷移先で復元し、閉じても席数選択や次の通知を取り消さない", async () => {
-  const { found, report, dismiss, pageAlerts, sounds, status } = await startMonitor();
-  await found();
-  const entry = pageAlerts[0];
-  assert.match(entry.title, /残席発売/);
-  assert.equal((await report("ready")).pageAlert.id, entry.id);
-  const other = { tab: { id: 2 }, frameId: 0, documentId: "other" };
-  assert.equal((await report("ready", other)).pageAlert, undefined);
-  await dismiss(entry.id);
-  assert.equal((await report("ready")).pageAlert, undefined);
-  assert.equal((await status()).state.seat.step, "amount");
-  await report("seatReminder");
-  assert.match(pageAlerts[1].title, /注意事項/);
+  assertSingleNotification(monitor);
+  await report("ready");
+  assert.equal((await report("seatNotice")).ok, true);
+  assert.equal((await report("seatNotice")).ok, true);
+  await report("noticeWaiting");
   await report("amountReady");
-  await dismiss(pageAlerts[1].id);
-  const result = (await report("ready")).pageAlert;
-  assert.match(result.title, /1席/);
-  assert.equal(result.id, pageAlerts[2].id);
-  assert.equal(sounds.length, 3);
-  assert.equal(pageAlerts.length, 3);
+  await report("amountReady");
+  const { state } = await status();
+  assert.equal(state.phase, "amountClicked");
+  assert.match(state.message, /「1席」/);
+  assert.equal(state.seat, null);
+  assert.equal(badges.at(-1), "済");
+  assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount", "allowSeatNotice"]);
+  const restored = (await report("ready")).pageAlert;
+  assert.equal(restored.id, pageAlerts[0].id);
+  assert.equal(restored.message, pageAlerts[0].message);
+  assert.deepEqual(restored.seat, { eventId: "202611120000009038", reception: "0920" });
+  assertSingleNotification(monitor);
 });
 
-test("「1席」の中止理由を通知し、受付や確認待ちの表示を置き換える。古い画面の報告は無視する", async () => {
-  const { found, report, status, tab, notices, pageAlerts, sounds } = await startMonitor();
+test("受付通知を閉じても席数選択は続き、成功時も失敗時も通知を復活させない", async () => {
+  for (const success of [true, false]) {
+    const monitor = await startMonitor();
+    const { found, report, dismiss, pageAlerts, status, commands } = monitor;
+    await found();
+    const entry = pageAlerts[0];
+    assert.equal((await report("ready")).pageAlert.id, entry.id);
+    const other = { tab: { id: 2 }, frameId: 0, documentId: "other" };
+    assert.equal((await report("ready", other)).pageAlert, undefined);
+    await dismiss(entry.id);
+    assert.equal((await report("ready")).pageAlert, undefined);
+    assert.equal((await status()).state.seat.step, "amount");
+    await report("noticeWaiting");
+    if (success) await report("amountReady");
+    else await report("amountCancel", undefined, "時間切れ");
+    assert.equal((await status()).state.phase, success ? "amountClicked" : "amountFailed");
+    assert.equal((await report("ready")).pageAlert, undefined);
+    assert.ok(!commands.includes("allowSeatNotice"));
+    assertSingleNotification(monitor);
+  }
+});
+
+test("「1席」の中止理由はポップアップだけに残し、古い画面の報告は無視する", async () => {
+  const monitor = await startMonitor();
+  const { found, report, status, tab, pageAlerts } = monitor;
   await found();
   await report("ready");
-  await report("seatReminder");
+  await report("noticeWaiting");
   const reason = "「1席」の席数または送信先が一致しません。";
   await report("amountCancel", { tab, url: tab.url, frameId: 0, documentId: "old" }, reason);
-  assert.equal(notices.length, 2);
+  assert.equal((await status()).state.seat.step, "amount");
   await report("amountCancel", undefined, reason);
   await report("amountCancel", undefined, reason);
   const result = await status();
@@ -147,15 +163,24 @@ test("「1席」の中止理由を通知し、受付や確認待ちの表示を�
   assert.equal(result.state.phase, "amountFailed");
   assert.equal(result.state.seat, null);
   assert.equal(result.state.message, reason);
-  assert.equal((await report("ready")).pageAlert.message, reason);
-  assert.equal(pageAlerts.at(-1).message, reason);
-  assert.match(notices.at(-1).title, /「1席」を選択できません/);
-  assert.equal(notices.at(-1).message, reason);
-  assert.equal(notices.length, 3);
-  assert.equal(sounds.length, 3);
+  assert.equal((await report("ready")).pageAlert.message, pageAlerts[0].message);
+  assertSingleNotification(monitor);
 });
 
-test("「1席」の最終確認で失敗した場合は理由を一度だけ通知し、クリックを再送しない", async () => {
+test("ログアウトすると受付通知を閉じ、同じ受付に戻っても注意事項の自動確認を復元しない", async () => {
+  const { found, report, status, commands } = await startMonitor();
+  await found();
+  await report("ready");
+  await report("amountReady");
+  assert.ok((await status()).state.pageAlert.seat);
+  await report("logout");
+  assert.equal(commands.at(-1), "dismissAlert");
+  const restored = await report("ready");
+  assert.equal(restored.manual, true);
+  assert.equal(restored.pageAlert, undefined);
+});
+
+test("「1席」の最終確認で失敗した場合は追加通知せず、クリックを再送しない", async () => {
   const { chrome, found, report, notices, status } = await startMonitor();
   await found();
   await report("ready");
@@ -169,12 +194,12 @@ test("「1席」の最終確認で失敗した場合は理由を一度だけ通�
   await report("amountReady");
   await report("amountReady");
   assert.equal(attempts, 1);
-  assert.equal(notices.length, 2);
-  assert.match(notices[1].message, /重なって/);
+  assert.equal(notices.length, 1);
+  assert.match((await status()).state.message, /重なって/);
   assert.equal((await status()).state.phase, "amountFailed");
 });
 
-test("席数の待機期限をワーカーが先に検出しても通知が欠落・重複しない", async () => {
+test("席数の待機期限をワーカーが先に検出しても追加通知しない", async () => {
   const { context, found, report, status, notices, commands } = await startMonitor();
   await found();
   await report("ready");
@@ -183,21 +208,52 @@ test("席数の待機期限をワーカーが先に検出しても通知が欠�
   assert.equal((await status()).state.phase, "amountFailed");
   await report("amountCancel", undefined, "時間切れ");
   await report("amountReady");
-  assert.equal(notices.length, 2);
-  assert.match(notices[1].message, /待機時間/);
+  assert.equal(notices.length, 1);
+  assert.match((await status()).state.message, /待機時間/);
   assert.ok(!commands.includes("clickAmount"));
 });
 
-test("席数選択画面の待機を開始できない場合も、受付通知に続いて理由を知らせる", async () => {
-  const { chrome, found, report, status, notices } = await startMonitor();
+test("席数選択の待機を開始できない場合も受付の帯を維持し、注意事項だけを確認できる", async () => {
+  const { chrome, found, report, status, notices, dismiss, pageAlerts } = await startMonitor();
   await found();
   const send = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (tabId, message, options) => message.type === "openSeat"
     ? { clicked: true, waiting: false, name: "指定席A" } : send(tabId, message, options);
-  await report("ready");
-  assert.equal(notices.length, 2);
-  assert.match(notices[1].message, /指定席A.*席数選択画面/);
+  const { pageAlert, manual } = await report("ready");
+  assert.equal(manual, true);
+  assert.equal(pageAlert.id, pageAlerts.at(-1).id);
+  assert.match(pageAlert.title, /残席発売/);
+  assert.equal(pageAlerts.length, 1);
+  assert.deepEqual(pageAlert.seat, { eventId: "202611120000009038", reception: "0920" });
+  assert.equal(notices.length, 1);
+  assert.match((await status()).state.message, /指定席A.*席数選択画面/);
   assert.equal((await status()).state.seat, null);
+  await dismiss(pageAlert.id);
+  assert.equal((await report("ready")).pageAlert, undefined);
+});
+
+test("受付結果の保存前は通知せず、通知中の状態を復元しても二重に送らない", async () => {
+  const monitor = await startMonitor();
+  const { chrome, context, found, notices, pageAlerts, sounds } = monitor;
+  const session = chrome.storage.session;
+  const save = session.set;
+  let resume;
+  session.set = async values => {
+    if (values[1]?.phase === "done") await new Promise(resolve => { resume = resolve; });
+    await save(values);
+  };
+  const respond = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = async message => {
+    const { states } = await context.snapshot();
+    assert.equal(states[1].phase, "done");
+    return respond(message);
+  };
+  const result = found();
+  await new Promise(setImmediate);
+  assert.equal(notices.length + pageAlerts.length + sounds.length, 0);
+  resume();
+  await result;
+  assertSingleNotification(monitor);
 });
 
 test("済のバッジ更新が遅れても通知を開始し、再生依頼の結果まで待つ", async () => {
@@ -249,27 +305,28 @@ test("画面通知の応答が途切れても音を依頼し、タイムアウ�
   assert.match(state.notificationErrors[0], /送信結果を確認できません/);
 });
 
-test("確認待ちの再通知は同じ座席一覧で1回だけ。移動中や中止後は操作も再通知もしない", async () => {
-  const { found, tab, report, notices, sounds } = await startMonitor();
+test("確認待ちは同じ座席一覧のときだけ記録し、操作中止後も再通知しない", async () => {
+  const monitor = await startMonitor();
+  const { found, tab, report, status, commands } = monitor;
   await found();
   await report("ready");
   tab.pendingUrl = "https://jra-tickets.jp/";
   assert.equal((await report("seatNotice")).ok, false);
-  await report("seatReminder");
+  await report("noticeWaiting");
   delete tab.pendingUrl;
   const old = { tab, url: tab.url, frameId: 0, documentId: "old" };
-  await report("seatReminder", old);
-  assert.equal(notices.length, 1);
-  await report("seatReminder");
-  await report("seatReminder");
-  assert.equal(notices.length, 2);
-  assert.match(notices[1].message, /指定席A.*次へ進む/);
-  assert.notEqual(notices[0].id, notices[1].id);
+  await report("noticeWaiting", old);
+  assert.ok(!(await status()).state.seat.noticeWaiting);
+  await report("noticeWaiting");
+  await report("noticeWaiting");
+  const { state } = await status();
+  assert.equal(state.seat.noticeWaiting, true);
+  assert.match(state.message, /指定席A.*次へ進む/);
   await report("amountCancel");
-  assert.equal((await report("ready")).pageAlert, undefined);
   assert.ok(!(await report("seatNotice")).ok);
-  await report("seatReminder");
-  assert.equal(sounds.length, 2);
+  await report("noticeWaiting");
+  assert.ok(!commands.includes("allowSeatNotice"));
+  assertSingleNotification(monitor);
 });
 
 test("連続した通知は同梱のファンファーレを一度だけ読み込み、重ならないように再生する", async () => {
