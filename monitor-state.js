@@ -66,27 +66,16 @@ async function finish(tabId, id, phase, message, seat) {
   }
 }
 
-async function saveSeatResult(tabId, state, seat) {
-  // 受付の帯が残っているときだけ、表示を変えずに同じ受付の注意事項を確認できるようにする。
-  if (!state.pageAlert) return save(tabId, state);
-  const { eventId, reception } = seat;
-  const pageAlert = { ...state.pageAlert, seat: { eventId, reception } };
-  await save(tabId, { ...state, pageAlert });
-  chrome.tabs.sendMessage(tabId, {
-    type: "allowSeatNotice", id: pageAlert.id, seat: pageAlert.seat
-  }, { frameId: 0 }).catch(() => {});
-}
-
 function cancelSeat(tabId, state, reason) {
   const selectingAmount = state.seat?.step === "amount";
   if (selectingAmount) {
     chrome.tabs.sendMessage(tabId, { type: "cancelAmount" }, { documentId: state.seat.documentId }).catch(() => {});
   }
   if (reason) {
-    return saveSeatResult(tabId, { ...state, seat: null, phase: "amountFailed", message: reason }, state.seat);
+    return save(tabId, { ...state, seat: null, phase: "amountFailed", message: reason });
   }
   const message = selectingAmount
-    ? "注意事項の確認と席数選択の自動操作を中止しました。以降は手動で操作してください。"
+    ? "席数の自動選択を中止しました。席数は手動で選んでください。"
     : state.message + " おまかせ席選択を中止しました。";
   return save(tabId, { ...state, seat: null, message });
 }

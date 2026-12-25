@@ -4,7 +4,6 @@
   let timer;
   let watch;
   let candidate;
-  let guarded = false;
   let allowSeat = false;
   let userInteracted = false;
 
@@ -12,7 +11,6 @@
     clearTimeout(timer);
     watch = null;
     candidate = null;
-    setConfirmationEnabled(false);
   }
 
   function nextRefreshAt(now) {
@@ -44,28 +42,16 @@
     report(state, "error", reason).catch(() => {});
   }
 
-  async function inspect(state, deadline, pendingNotice) {
+  async function inspect(state, deadline, noticeDeadline) {
     if (watch !== state) return;
     if (!extensionContext.active()) return cancel();
     try {
-      const notice = eventNotice(state.eventId);
-      if (notice || (pendingNotice && jraPage.blocked())) {
-        // チェック後のボタン有効化と、クリック後の閉じるアニメーションを待つ。
-        const pending = pendingNotice ?? { ...notice, until: Date.now() + 5_000 };
-        const replaced = notice && (notice.root !== pending.root ||
-          notice.input !== pending.input || notice.button !== pending.button);
-        if (Date.now() >= pending.until || replaced) {
-          return interrupt(state, "お知らせを閉じられなかったため停止しました。");
+      if (confirmationModals.check() || (noticeDeadline && jraPage.blocked())) {
+        const until = noticeDeadline ?? Date.now() + 5_000;
+        if (Date.now() >= until) {
+          return interrupt(state, "確認画面を閉じられなかったため停止しました。");
         }
-        if (notice?.action) {
-          const result = await report(state, "notice");
-          if (watch !== state) return;
-          if (!result?.ok || Date.now() >= pending.until) {
-            return interrupt(state, "お知らせの操作を中止しました。");
-          }
-          advanceNotice(eventNotice(state.eventId), notice);
-        }
-        timer = setTimeout(() => inspect(state, deadline, pending), 150);
+        timer = setTimeout(() => inspect(state, deadline, until), 150);
         return;
       }
       const sale = inspectJraSale(state.eventId);
@@ -154,13 +140,28 @@
     if (["Enter", " ", "Escape"].includes(event.key)) seatAmount.userAction(event);
   }, true);
 
+  function openSeat(message, respond, current) {
+    if (current !== generation || !extensionContext.active() || userInteracted) {
+      return respond({ error: "画面の移動または手動操作を検出しました。" });
+    }
+    const remaining = message.seat.expiresAt - Date.now();
+    if (!(remaining > 0)) return respond({ error: "座席一覧の操作期限が切れました。" });
+    if (confirmationModals.check()) {
+      // 一覧の読み込み時にも確認画面が出る場合がある。元の許可期限は延長しない。
+      if (remaining < 250) return respond({ error: "座席一覧の確認画面が閉じませんでした。" });
+      setTimeout(() => openSeat(message, respond, current), 100);
+      return;
+    }
+    const opened = seatSelection.openFirstSeat(message.seat);
+    if (!opened.clicked) return respond(opened);
+    const waiting = seatAmount.begin(opened, message.amount);
+    respond({ clicked: true, name: opened.name, waiting });
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     switch (message.type) {
       case "pageAlert":
         ticketAlert.show(message.alert);
-        return respond({ ok: true });
-      case "allowSeatNotice":
-        ticketAlert.allowSeatNotice(message.id, message.seat);
         return respond({ ok: true });
       case "dismissAlert":
         ticketAlert.hide(message.id);
@@ -179,11 +180,8 @@
       case "openSeat": {
         if (!allowSeat || userInteracted) return respond({ error: "手動操作を優先しました。" });
         allowSeat = false;
-        setConfirmationEnabled(false);
-        const opened = seatSelection.openFirstSeat(message.seat);
-        if (!opened.clicked) return respond(opened);
-        const waiting = seatAmount.begin(opened, message.amount);
-        return respond({ clicked: true, name: opened.name, waiting });
+        openSeat(message, respond, generation);
+        return true;
       }
       case "clickAmount":
         return respond(seatAmount.click(message));
@@ -195,7 +193,6 @@
 
   async function initialize(restored = false) {
     const current = ++generation;
-    guarded = false;
     const navigation = performance.getEntriesByType("navigation")[0]?.type;
     const reload = !restored && navigation === "reload";
     const navigate = !restored && navigation === "navigate";
@@ -208,7 +205,6 @@
         initialized = true;
         if (result.pageAlert) ticketAlert.show(result.pageAlert);
         if (result.watch) start(result.watch);
-        else if (!result.manual && !guarded) setConfirmationEnabled(true);
         return;
       }
     }
@@ -216,15 +212,11 @@
     cancel();
   }
 
-  // 手動操作中は、別タブや復元された画面でも確認操作を再開しない。
+  // 手動操作モードの変更で、進行中の席数選択と古い通知を終了する。
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.manualGuard) {
       seatAmount.cancel();
       ticketAlert.hide();
-    }
-    if (area === "local" && changes.manualGuard?.newValue) {
-      guarded = true;
-      setConfirmationEnabled(false);
     }
   });
   window.addEventListener("pagehide", () => {

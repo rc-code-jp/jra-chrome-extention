@@ -159,12 +159,13 @@ test("席数選択に失敗したら、ポップアップに理由を残して�
   assert.deepEqual(ui.commands, []);
 });
 
-test("受付通知の対象がある場合は注意事項のみ自動で、席数選択は手動と案内する", async () => {
-  const state = { ...previous, pageAlert: { seat: { eventId, reception: "0920" } } };
-  const ui = await openPopup({
-    states: { 1: state }, manualGuard: state.id,
-    url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
-  });
-  assert.match(ui.note.textContent, /受付通知.*注意事項だけ.*席数選択.*手動/);
-  assert.equal(ui.reset.hidden, false);
+test("手動操作モードでも通知の有無にかかわらず確認モーダルは自動で閉じると案内する", async () => {
+  for (const pageAlert of [null, { id: "entry" }]) {
+    const ui = await openPopup({
+      states: { 1: { ...previous, pageAlert } }, manualGuard: previous.id,
+      url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
+    });
+    assert.match(ui.note.textContent, /手動操作中も確認モーダルは自動で閉じます/);
+    assert.equal(ui.reset.hidden, false);
+  }
 });

@@ -53,7 +53,7 @@ async function render() {
   notificationErrors.textContent = state?.notificationErrors?.join(" ") ?? "";
   notificationErrors.hidden = !notificationErrors.textContent;
 
-  toggle.textContent = pendingAmount ? "注意事項の確認と席数選択を中止" :
+  toggle.textContent = pendingAmount ? "席数の自動選択を中止" :
     pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
   toggle.classList.toggle("stop", canStop);
   toggle.hidden = showReset;
@@ -64,12 +64,10 @@ async function render() {
   reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
   note.textContent = pendingSeat?.noticeWaiting
     ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
-    : pendingSeat ? "自動で開いた席の注意事項だけを確認します。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
+    : pendingSeat ? "確認モーダルは常に自動で閉じます。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
     : canStart && state ? `「監視を開始」を押すと、${guarded ? "全タブ" : "このタブ"}の手動操作モードを解除し、すぐにページを更新します。申込・購入を終えてから開始してください。`
-    : guarded && state?.pageAlert?.seat ? "受付通知が出ているタブでは、同じ受付の「おまかせ席選択」の注意事項だけを自動で確認します。席数選択・申込・購入は手動です。"
-    : guarded ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
-    : running ? "イベント詳細のお知らせと、選択した席の注意事項を自動で確認します。通知は受付時の1回だけです。"
-    : state ? "このタブで確認欄と「次へ進む」を休止中です。解除後は次の読み込みから通常に戻ります。"
+    : running ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"
+    : state ? "手動操作中も確認モーダルは自動で閉じます。席数の選択や申込・購入は手動です。"
     : instructions;
 }
 

@@ -167,10 +167,10 @@ async function selectAmountOnce(tabId, state, sender) {
   }, sender.documentId);
   if (result?.error) return cancelSeat(tabId, state, result.error);
   if (!result?.clicked) return;
-  await saveSeatResult(tabId, {
+  await save(tabId, {
     ...consumed, phase: "amountClicked",
     message: `「${seat.name}」の「1席」をクリックしました。申込・購入は手動で進めてください。`
-  }, seat);
+  });
 }
 
 async function handle(message, sender, popup) {
@@ -180,13 +180,12 @@ async function handle(message, sender, popup) {
 
   const { id: tabId, openerTabId } = sender.tab;
   const { states, manualGuard } = context;
-  let state = states[tabId];
+  const state = states[tabId];
   if (message.type === "logout") {
     for (const [key, item] of Object.entries(states)) {
       if (isMonitoring(item)) await fail(Number(key), "ログアウト操作を検出したため停止しました。");
       if (item.seat) await cancelSeat(Number(key), item);
-      if (item.pageAlert?.seat) {
-        // 再ログインして同じ受付を開いても、前の通知で自動確認しない。
+      else if (item.pageAlert) {
         await storage.set({ [key]: { ...item, pageAlert: null } });
         chrome.tabs.sendMessage(Number(key), { type: "dismissAlert", id: item.pageAlert.id }).catch(() => {});
       }
@@ -205,9 +204,6 @@ async function handle(message, sender, popup) {
       } else if (message.type === "ready" && seat.documentId !== sender.documentId) {
         await cancelSeat(tabId, state, "座席一覧が再読み込みされたか、別の画面に移動しました。");
       } else if (canSelectAmount(seat, sender, message.token, Date.now())) {
-        if (message.type === "seatNotice") {
-          return { ok: await canContinueSeat(tabId, state, sender) };
-        }
         if (message.type === "noticeWaiting" && !seat.noticeWaiting && await canContinueSeat(tabId, state, sender)) {
           await save(tabId, {
             ...state, seat: { ...seat, noticeWaiting: true },
@@ -217,8 +213,6 @@ async function handle(message, sender, popup) {
         if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
         if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
       }
-      // 初期化中に席数選択が終わった場合も、同じ受付通知に確認対象を引き継ぐ。
-      if (message.type === "ready") state = (await storage.get(String(tabId)))[tabId];
     }
     if (message.type === "ready" && state?.id === manualGuard && state.pageAlert) {
       return { manual: true, pageAlert: state.pageAlert };
@@ -254,9 +248,6 @@ async function handle(message, sender, popup) {
   }
   const current = { ...state, documentId: sender.documentId };
   switch (message.type) {
-    case "notice":
-      // 更新画面のお知らせの各操作直前にも停止・移動・ログアウトを確認する。
-      return { ok: !interrupted(state.id) };
     case "wait":
       await save(tabId, { ...current, phase: "waiting", message: message.reason });
       return { ok: !interrupted(state.id) };

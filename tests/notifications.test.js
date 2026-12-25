@@ -107,8 +107,6 @@ test("受付時に1回だけ通知し、確認待ちや「1席」のクリック
   assert.equal(badges.at(-1), "済");
   assertSingleNotification(monitor);
   await report("ready");
-  assert.equal((await report("seatNotice")).ok, true);
-  assert.equal((await report("seatNotice")).ok, true);
   await report("noticeWaiting");
   await report("amountReady");
   await report("amountReady");
@@ -117,11 +115,11 @@ test("受付時に1回だけ通知し、確認待ちや「1席」のクリック
   assert.match(state.message, /「1席」/);
   assert.equal(state.seat, null);
   assert.equal(badges.at(-1), "済");
-  assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount", "allowSeatNotice"]);
+  assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount"]);
   const restored = (await report("ready")).pageAlert;
   assert.equal(restored.id, pageAlerts[0].id);
   assert.equal(restored.message, pageAlerts[0].message);
-  assert.deepEqual(restored.seat, { eventId: "202611120000009038", reception: "0920" });
+  assert.equal(restored.seat, undefined);
   assertSingleNotification(monitor);
 });
 
@@ -167,12 +165,12 @@ test("「1席」の中止理由はポップアップだけに残し、古い画�
   assertSingleNotification(monitor);
 });
 
-test("ログアウトすると受付通知を閉じ、同じ受付に戻っても注意事項の自動確認を復元しない", async () => {
+test("ログアウトすると受付通知を閉じ、同じ受付に戻っても通知を復元しない", async () => {
   const { found, report, status, commands } = await startMonitor();
   await found();
   await report("ready");
   await report("amountReady");
-  assert.ok((await status()).state.pageAlert.seat);
+  assert.ok((await status()).state.pageAlert);
   await report("logout");
   assert.equal(commands.at(-1), "dismissAlert");
   const restored = await report("ready");
@@ -213,7 +211,7 @@ test("席数の待機期限をワーカーが先に検出しても追加通知�
   assert.ok(!commands.includes("clickAmount"));
 });
 
-test("席数選択の待機を開始できない場合も受付の帯を維持し、注意事項だけを確認できる", async () => {
+test("席数選択の待機を開始できない場合も受付の帯に操作情報を追加しない", async () => {
   const { chrome, found, report, status, notices, dismiss, pageAlerts } = await startMonitor();
   await found();
   const send = chrome.tabs.sendMessage;
@@ -224,7 +222,7 @@ test("席数選択の待機を開始できない場合も受付の帯を維持�
   assert.equal(pageAlert.id, pageAlerts.at(-1).id);
   assert.match(pageAlert.title, /残席発売/);
   assert.equal(pageAlerts.length, 1);
-  assert.deepEqual(pageAlert.seat, { eventId: "202611120000009038", reception: "0920" });
+  assert.equal(pageAlert.seat, undefined);
   assert.equal(notices.length, 1);
   assert.match((await status()).state.message, /指定席A.*席数選択画面/);
   assert.equal((await status()).state.seat, null);
@@ -311,7 +309,6 @@ test("確認待ちは同じ座席一覧のときだけ記録し、操作中止�
   await found();
   await report("ready");
   tab.pendingUrl = "https://jra-tickets.jp/";
-  assert.equal((await report("seatNotice")).ok, false);
   await report("noticeWaiting");
   delete tab.pendingUrl;
   const old = { tab, url: tab.url, frameId: 0, documentId: "old" };
@@ -323,7 +320,7 @@ test("確認待ちは同じ座席一覧のときだけ記録し、操作中止�
   assert.equal(state.seat.noticeWaiting, true);
   assert.match(state.message, /指定席A.*次へ進む/);
   await report("amountCancel");
-  assert.ok(!(await report("seatNotice")).ok);
+  assert.equal((await status()).state.seat, null);
   await report("noticeWaiting");
   assert.ok(!commands.includes("allowSeatNotice"));
   assertSingleNotification(monitor);

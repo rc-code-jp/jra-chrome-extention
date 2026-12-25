@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  eventIdFromUrl, isMonitoring, isEventNotice, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
+  eventIdFromUrl, isMonitoring, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
   receptionFromUrl, canOpenSeat, canSelectAmount, isOneSeatLink, isEligibleSeat
 } = require("../policy.js");
 
@@ -11,25 +11,6 @@ const otherId = "202611130000009039";
 const page = `https://jra-tickets.jp/EventDetail.aspx?event=${eventId}`;
 const href = new URL(`./SeatKindSelect.aspx?reception=0920&event=${eventId}`, page).href;
 const entry = { text: "受付中", href, onclick: "onClickLink()" };
-
-test("監視中は指定席の転売・譲渡禁止を案内する更新画面のお知らせだけを確認する", () => {
-  const notice = {
-    title: "お知らせ",
-    detail: "・日本中央競馬会の同意のない有償譲渡を禁止します。・指定席の転売・譲渡・不正購入は禁止されています。",
-    confirmation: "注意事項を確認しました",
-    next: "次へ進む"
-  };
-  assert.equal(isEventNotice(notice), true);
-  for (const change of [
-    { title: "申込内容の確認" },
-    { detail: "・近くに現金発売機はございませんので、UMACAのご利用をおすすめいたします。" },
-    { detail: "指定席の転売・譲渡・不正購入は禁止されています。" },
-    { confirmation: "購入内容を確認しました" },
-    { next: "購入を確定する" }
-  ]) {
-    assert.equal(isEventNotice({ ...notice, ...change }), false);
-  }
-});
 
 test("開始ページでイベントを決め、別日程では別のIDを使う", () => {
   assert.equal(eventIdFromUrl(page), eventId);

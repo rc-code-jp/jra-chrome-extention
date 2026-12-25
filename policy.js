@@ -12,13 +12,6 @@ function isMonitoring(state) {
   return ["starting", "checking", "waiting", "reloading"].includes(state?.phase);
 }
 
-// 同じ「お知らせ」でも、席種別の注意事項や申込時の確認は対象外。
-function isEventNotice({ title, detail, confirmation, next }) {
-  return title === "お知らせ" && confirmation === "注意事項を確認しました" && next === "次へ進む" &&
-    detail.includes("日本中央競馬会の同意のない有償譲渡を禁止します") &&
-    detail.includes("指定席の転売・譲渡・不正購入は禁止されています");
-}
-
 function isTargetTab(tab, eventId) {
   return !!eventId && eventIdFromUrl(tab?.url) === eventId && tab.status === "complete" &&
     !tab.pendingUrl && !tab.discarded;
@@ -92,7 +85,7 @@ function isEligibleSeat(name, rowText, stock) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    eventIdFromUrl, isMonitoring, isEventNotice, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
+    eventIdFromUrl, isMonitoring, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
     receptionFromUrl, canOpenSeat, canSelectAmount, isOneSeatLink, isEligibleSeat
   };
 }

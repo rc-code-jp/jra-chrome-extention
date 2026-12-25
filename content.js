@@ -28,155 +28,114 @@ const extensionContext = (() => {
   return { active, send };
 })();
 
-const { setConfirmationEnabled, setAlertSeat, eventNotice, seatNotice, advanceNotice } = (() => {
-  const checkboxSelector = 'input[type="checkbox"][x-model="confirmed"][autocomplete="off"]:enabled';
-  const nextButtonSelector = 'p#js_close_btn.btn_03[x-bind="nextButton"]';
-  const popupSelector = '[x-bind="popup"], .page_popup, [x-data="confirmPopup"], dialog, [role="dialog"]';
-  const handledInputs = new WeakSet();
-  const advanced = new WeakSet();
-  let enabled = false;
-  let alertSeat;
+// 確認欄と「次へ進む」は、監視や受付通知の状態にかかわらずここだけで操作する。
+const confirmationModals = (() => {
+  const { only, label, visible, disabled, hitTest } = jraPage;
+  const checkbox = 'input[type="checkbox"][x-model="confirmed"]';
+  const nextButton = 'p[x-bind="nextButton"], button[type="button"][x-bind="nextButton"]';
+  const popup = '.page_popup_inner, .page_popup, [x-bind="popup"], [x-data="confirmPopup"], dialog, [role="dialog"]';
+  const order = /(?:購入|申し?込み?|決済|支払)(?:内容|金額|の確認|を確定)/;
+  const opened = new Map();
   let scheduled = false;
+  let suspended = false;
 
-  function confirmation(root, input, button, checkbox = input) {
-    const action = input.checked ? button : checkbox;
-    const handled = advanced.has(input) || advanced.has(button) || (!input.checked && handledInputs.has(input));
-    const clickable = !handled && jraPage.visible(action) && !jraPage.disabled(action);
-    return { root, input, button, action: clickable ? action : null };
+  function isCheckbox(node) {
+    return node.matches?.(checkbox) && !!node.closest(popup);
   }
 
-  // 監視中は通常の自動確認を有効にせず、画面ごとに対象を特定する。
-  function eventNotice(eventId) {
-    const { visible, only, label, blocked, loggedIn } = jraPage;
-    if (!eventId || window !== window.top || eventIdFromUrl(location.href) !== eventId) return null;
-    const notices = [...document.querySelectorAll(".page_popup_inner")].filter(visible);
-    if (notices.length !== 1) return null;
-    const [root] = notices;
-    if (root.closest(".entry_modal, .seat_list") || blocked(root)) return null;
-    const title = only(root, ":scope > h2.tit_info");
-    const detail = only(root, ":scope > .page_popup_detail");
-    const controls = only(root, ':scope > .page_popup_close_btn[x-data="confirmPopup"]');
-    if (!visible(title) || !visible(detail) || !visible(controls)) return null;
-    const input = only(controls, 'input[type="checkbox"]');
-    const button = only(controls, nextButtonSelector);
-    if (!input?.matches(checkboxSelector) || !button?.matches("p.popup_info") ||
-        !isEventNotice({
-          title: label(title), detail: label(detail),
-          confirmation: label(input.parentElement), next: label(button)
-        }) || loggedIn(label(document.body)) === false) return null;
-
-    return confirmation(root, input, button);
-  }
-
-  function seatNotice(root) {
-    const { visible, only, label, blocked, loggedIn } = jraPage;
-    if (!visible(root)) return null;
-    const input = only(root, 'input[type="checkbox"]');
-    const button = only(root, nextButtonSelector);
-    if (!input?.matches(checkboxSelector) || !button || label(button) !== "次へ進む" ||
-        blocked(input) || blocked(button) || loggedIn(label(document.body)) === false) return null;
-    // 装飾用に入力欄が隠れている場合も、同じ確認欄に結び付いたラベルだけを押す。
+  function controls(input, root) {
+    if (only(root, 'input[type="checkbox"]') !== input) return null;
+    const button = only(root, nextButton);
+    if (!button || button.closest(popup) !== root || label(button) !== "次へ進む" ||
+        button.hasAttribute("onclick")) return null;
     const caption = input.labels?.[0] ?? input.parentElement;
-    if (!root.contains(caption) || !/^(上記の)?注意事項を確認しました。?$/.test(label(caption))) return null;
-    const checkbox = !visible(input) && caption.control === input ? caption : input;
-    return confirmation(root, input, button, checkbox);
+    if (!root.contains(caption)) return null;
+    // 案内の本文は画面ごとに異なる。購入や申込の内容を確定する欄は操作しない。
+    const title = only(root.closest(".page_popup_inner") ?? root, ".tit_info");
+    if (order.test(label(caption)) || (title && order.test(label(title)))) return null;
+    const action = !visible(input) && caption.control === input ? caption : input;
+    return { button, action };
   }
 
-  function advanceNotice(current, expected = current) {
-    if (!current?.action || current.root !== expected.root || current.action !== expected.action ||
-        current.input !== expected.input || current.button !== expected.button) return;
-    const { input, button, action } = current;
+  function advance(input, root, state) {
+    if (state.advanced || (!input.checked && (input.disabled || state.checked))) return;
+    const pair = controls(input, root);
+    if (!pair) return;
+    const next = input.checked;
+    const action = next ? pair.button : pair.action;
+    if (!visible(action) || disabled(action)) return;
     action.scrollIntoView({ block: "center", behavior: "instant" });
-    if (!jraPage.hitTest(action)) return;
-    if (action !== button) {
-      handledInputs.add(input);
-    } else {
-      advanced.add(input);
-      advanced.add(button);
-    }
+    if (!hitTest(action)) return;
+    // click に伴う change や画面の更新でも、同じ操作は繰り返さない。
+    if (next) state.advanced = true;
+    else state.checked = true;
     action.click();
+    schedule();
   }
 
-  function checkConfirmedInputs() {
-    scheduled = false;
-    if (!extensionContext.active()) {
-      enabled = false;
-      alertSeat = null;
-      return;
+  // 自動操作のタイマーからも呼び出し、確認画面が閉じるまでは次の操作を待たせる。
+  function check() {
+    if (suspended || !extensionContext.active()) return false;
+    for (const [root, state] of opened) {
+      if (!visible(root) || !root.contains(state.input)) opened.delete(root);
     }
-    if (alertSeat) {
-      if (jraPage.visible(ticketAlert.host)) advanceNotice(seatAmount.noticeForAlert(alertSeat));
-      return;
-    }
-    if (!enabled) return;
-    const inputs = document.querySelectorAll(checkboxSelector);
-    for (const input of inputs) {
-      const popup = input.closest(popupSelector);
-      if (popup && !popup.checkVisibility({ checkVisibilityCSS: true })) continue;
-      if (!handledInputs.has(input)) {
-        handledInputs.add(input);
-        if (!input.checked) {
-          input.click();
-          // サイトがチェック状態を反映してから「次へ進む」を判定する。
-          scheduleCheck();
-          continue;
-        }
+    let showing = false;
+    for (const input of document.querySelectorAll(checkbox)) {
+      const root = input.closest(popup);
+      if (!visible(root)) continue;
+      showing = true;
+      // 閉じる演出中はクリックせず、同じ要素を使う次の表示に備える。
+      const panel = root.closest('.page_popup[x-bind="popup"]');
+      if (panel && !panel.classList.contains("is_show")) {
+        opened.delete(root);
+        continue;
       }
-
-      if (!input.checked || advanced.has(input)) continue;
-      // ポップアップを特定できない画面では、確認欄とボタンの組が一意な場合だけ進む。
-      if (!popup && inputs.length !== 1) continue;
-      const buttons = Array.from((popup ?? document).querySelectorAll(nextButtonSelector))
-        .filter(button => button.closest(popupSelector) === popup);
-      if (buttons.length !== 1) continue;
-      const [button] = buttons;
-      if (advanced.has(button) || button.textContent.trim() !== "次へ進む") continue;
-      if (button.closest('.btn_off, [inert], [disabled], [aria-disabled="true"]')) continue;
-      if (!button.checkVisibility({ checkVisibilityCSS: true }) || getComputedStyle(button).pointerEvents === "none") continue;
-
-      advanced.add(input);
-      advanced.add(button);
-      button.click();
+      if (!opened.has(root)) opened.set(root, { input });
+      const state = opened.get(root);
+      if (state.input === input) advance(input, root, state);
     }
+    return showing;
   }
 
-  function scheduleCheck() {
-    if ((!enabled && !alertSeat) || scheduled) return;
+  function schedule() {
+    if (scheduled || suspended || !extensionContext.active()) return;
     scheduled = true;
-    requestAnimationFrame(checkConfirmedInputs);
+    const run = () => {
+      scheduled = false;
+      check();
+    };
+    // バックグラウンドタブでは描画フレームが来ないことがある。
+    if (document.hidden) setTimeout(run, 0);
+    else requestAnimationFrame(run);
   }
 
-  const observer = new MutationObserver(scheduleCheck);
+  const observer = new MutationObserver(schedule);
   observer.observe(document, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    characterData: true,
+    subtree: true, childList: true, attributes: true, characterData: true,
     attributeFilter: [
-      "type", "x-model", "autocomplete", "disabled", "id", "class", "x-bind",
-      "hidden", "style", "aria-disabled", "inert", "open", "role", "x-data"
+      "type", "x-model", "disabled", "checked", "id", "class", "x-bind", "hidden",
+      "style", "aria-hidden", "aria-disabled", "aria-busy", "inert", "open", "role", "x-data"
     ]
   });
-  // ラジオボタンで座席のポップアップを開く場合、属性の変更は発生しない。
   document.addEventListener("change", event => {
-    if (alertSeat && event.isTrusted && !event.target.checked && event.target.matches(checkboxSelector)) {
-      handledInputs.add(event.target);
+    // 手動で外したチェックは、そのモーダルを開き直すまで入れ直さない。
+    const input = event.target;
+    if (event.isTrusted && !input.checked && isCheckbox(input)) {
+      opened.set(input.closest(popup), { input, checked: true });
     }
-    scheduleCheck();
+    schedule();
   }, true);
-  // 開き始めの透明なモーダルは、表示アニメーションが終わってから再確認する。
-  document.addEventListener("animationend", () => { if (alertSeat) scheduleCheck(); }, true);
-  document.addEventListener("transitionend", () => { if (alertSeat) scheduleCheck(); }, true);
-
-  function setAlertSeat(seat) {
-    alertSeat = seat;
-    if (alertSeat) scheduleCheck();
+  for (const type of ["animationend", "transitionend", "visibilitychange"]) {
+    document.addEventListener(type, schedule, true);
   }
-
-  // 監視の有無を確認するまで、遷移直後の画面でも自動操作しない。
-  function setConfirmationEnabled(value) {
-    enabled = value;
-    if (enabled) scheduleCheck();
-  }
-  return { setConfirmationEnabled, setAlertSeat, eventNotice, seatNotice, advanceNotice };
+  window.addEventListener("pagehide", () => {
+    suspended = true;
+    opened.clear();
+  });
+  window.addEventListener("pageshow", () => {
+    suspended = false;
+    schedule();
+  });
+  schedule();
+  return { check, isCheckbox };
 })();

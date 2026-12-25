@@ -54,24 +54,7 @@ const seatAmount = (() => {
     return { link };
   }
 
-  // 受付通知中に開いた席は注意事項だけを扱い、席数選択は開始しない。
-  function noticeForAlert(seat) {
-    if (pending) return null;
-    const opened = seatSelection.openedSeat(seat);
-    if (!opened) return null;
-    const { radio, row } = opened;
-    const modal = only(radio.parentElement, modalSelector);
-    if (!visible(modal) || modal.closest("li") !== row) return null;
-    const notice = only(modal, noticeSelector);
-    if (!notice?.matches('.is_show[x-bind="popup"]') || !visible(notice)) return null;
-    const title = only(notice, ":scope > .page_popup_inner > .tit_info > h2");
-    if (!visible(title) || label(title) !== "お知らせ") return null;
-    const controls = only(notice, ":scope > .page_popup_inner > .page_popup_close_btn");
-    if (!visible(controls) || resolveLink({ modal, radioId: radio.id }).error) return null;
-    return seatNotice(controls);
-  }
-
-  function amountState(target) {
+  function amountState(target, confirming = false) {
     const { seat, row, radio } = target;
     if (Date.now() >= seat.expiresAt) return { error: "「1席」の選択が時間切れになりました。" };
     if (!isSeatDestination(seat, location.href) || !sameSeat(target)) {
@@ -83,15 +66,13 @@ const seatAmount = (() => {
     if (target.modal !== modal || !modal.isConnected || modal.closest("li") !== row) {
       return { error: "席数選択画面が閉じられたか、別の画面に変わりました。" };
     }
+    // 同じ席種のモーダル内で複数の注意事項が順に表示される場合もある。
     const notice = only(modal, noticeSelector);
-    target.notice ??= notice;
-    if (target.notice !== notice && (notice || target.notice?.isConnected)) {
-      return { error: "席の注意事項が別の内容に切り替わりました。" };
-    }
+    target.notice = notice;
     const { link, error } = resolveLink(target);
     if (error) return { error };
     // 「1席」は注意事項の背後にもある。is_show が外れた後も閉じる演出が終わるまで待つ。
-    if (notice?.classList.contains("is_show")) return { status: "notice" };
+    if (confirming || notice?.classList.contains("is_show")) return { status: "notice" };
     if (!link || visible(notice) || !visible(modal) || !visible(link)) return { status: "wait" };
     if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
     if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
@@ -99,31 +80,12 @@ const seatAmount = (() => {
     return disabled(link) ? { status: "wait" } : { status: "ready", link };
   }
 
-  // 自動確認と手動チェックのどちらでも、最初に特定した確認欄とボタンだけを扱う。
-  function sameControls(target, controls) {
-    if (!controls) return false;
-    target.controls ??= controls;
-    return controls.input === target.controls.input && controls.button === target.controls.button;
-  }
-
-  async function confirmNotice(target) {
-    const { notice, seat } = target;
+  function waitForNotice(target) {
     target.noticeSince ??= Date.now();
     if (!target.noticeWaiting && Date.now() - target.noticeSince >= SEAT_NOTICE_WAIT_MS) {
       target.noticeWaiting = true;
-      extensionContext.send({ type: "noticeWaiting", token: seat.token }).catch(() => {});
+      extensionContext.send({ type: "noticeWaiting", token: target.seat.token }).catch(() => {});
     }
-    // 注意事項を閉じてから席数のリンクが追加される場合もある。
-    if (target.manual) return;
-    const expected = seatNotice(notice);
-    if (!expected?.action || !sameControls(target, expected)) return;
-    const until = Date.now() + CLICK_TIMEOUT_MS;
-    const result = await extensionContext.send({ type: "seatNotice", token: seat.token });
-    if (pending !== target || target.manual || !result?.ok || Date.now() >= until) return;
-    const current = amountState(target);
-    if (current.error) return stop(current.error);
-    if (current.status !== "notice") return;
-    advanceNotice(seatNotice(notice), expected);
   }
 
   async function check() {
@@ -131,11 +93,12 @@ const seatAmount = (() => {
     if (!target) return;
     if (!extensionContext.active()) return cancel();
     try {
-      const { status, link, error } = amountState(target);
+      const confirming = confirmationModals.check();
+      if (pending !== target) return;
+      const { status, link, error } = amountState(target, confirming);
       if (error) return stop(error);
-      if (status === "notice" && visible(target.notice)) {
-        await confirmNotice(target);
-        if (!extensionContext.active()) return cancel();
+      if (status === "notice") {
+        waitForNotice(target);
       } else if (status === "ready") {
         // 許可は一度しか使えない。リンクが押せる位置に出てから依頼する。
         link.scrollIntoView({ block: "center", behavior: "instant" });
@@ -180,18 +143,13 @@ const seatAmount = (() => {
 
   function userAction(event) {
     if (!pending || !event.isTrusted) return;
-    if (!pending.notice?.contains(event.target)) return stop();
-    if (event.type !== "change") {
-      pending.manual = true;
+    // 自動チェックでも change が発生する。手動で外した場合は席数選択も中止する。
+    if (event.type === "change" && confirmationModals.isCheckbox(event.target)) {
+      if (!event.target.checked) stop();
       return;
     }
-    // 自動チェックでも change が発生する。チェックを外した場合は入れ直さず中止する。
-    if (!event.target.checked) return stop();
-    if (!pending.manual) return;
-    const controls = seatNotice(pending.notice);
-    if (!sameControls(pending, controls) || event.target !== controls.input) return stop();
-    pending.manual = false;
+    if (!pending.notice?.contains(event.target)) stop();
   }
   document.addEventListener("change", userAction, true);
-  return { begin, click, cancel, userAction, noticeForAlert };
+  return { begin, click, cancel, userAction };
 })();
