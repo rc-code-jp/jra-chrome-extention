@@ -29,11 +29,18 @@ async function sendToTab(tabId, message, documentId) {
   }
 }
 
+async function releaseManualGuard(states, guardId, newWatchTabId) {
+  for (const [key, item] of Object.entries(states)) {
+    if (item.id === guardId && Number(key) !== newWatchTabId) await clearTab(Number(key));
+  }
+  await chrome.storage.local.remove("manualGuard");
+}
+
 async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
   const state = states[tabId];
   const running = Object.values(states).find(isMonitoring);
+  const owner = manualGuard && Object.values(states).find(item => item.id === manualGuard);
   if (type === "status") {
-    const owner = manualGuard && Object.values(states).find(item => item.id === manualGuard);
     const fallback = { id: manualGuard, phase: "manual", message: "残席監視後の手動操作モードです。" };
     return {
       state: manualGuard ? owner || fallback : state,
@@ -41,25 +48,23 @@ async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
     };
   }
 
-  if (type === "reset" && manualGuard && id === manualGuard) {
-    for (const [key, item] of Object.entries(states)) {
-      if (item.id === id) await clearTab(Number(key));
-    }
-    await chrome.storage.local.remove("manualGuard");
+  // ポップアップを開いた後に別の操作が始まっていたら、その保護を解除しない。
+  if ((id ?? null) !== (manualGuard ?? state?.id ?? null)) {
+    return { error: "状態が変わりました。表示を確認してください。" };
+  }
+  if (type === "reset" && manualGuard && !owner?.seat) {
+    await releaseManualGuard(states, manualGuard);
     return { ok: true };
   }
-  if (type === "stop" && manualGuard && manualGuard === id) {
+  if (type === "stop" && manualGuard) {
     const pending = Object.entries(states).find(([, item]) => item.id === id && item.seat);
     if (pending) {
       await cancelSeat(Number(pending[0]), pending[1]);
       return { ok: true };
     }
   }
-  if (manualGuard || (id ?? null) !== (state?.id ?? null)) {
-    return { error: "状態が変わりました。表示を確認してください。" };
-  }
   if (type === "stop" || type === "reset") {
-    if (!state || (type === "stop") !== isMonitoring(state)) {
+    if (manualGuard || !state || (type === "stop") !== isMonitoring(state)) {
       return { error: "状態が変わりました。表示を確認してください。" };
     }
     await clearTab(tabId);
@@ -71,12 +76,17 @@ async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
   if (type !== "start" || !tab.active || !isTargetTab(tab, eventId)) {
     return { error: "イベント詳細ページを開き、読み込み後に開始してください。" };
   }
-  if (running || state) return { error: "監視中または手動操作中です。" };
+  if (running || Object.values(states).some(item => item.seat)) {
+    return { error: "監視または座席選択が進行中です。" };
+  }
 
   const next = starting(eventId);
-  await save(tabId, next);
+  // ページが開始を受け付けるまでは手動操作の保護を維持する。
+  // ページからの更新依頼は、この処理の完了後にキューで受け付ける。
   const response = await sendToTab(tabId, { type: "start", ...next });
-  if (!response?.ok) await fail(tabId, "対象ページを再読み込みしてから開始してください。");
+  if (!response?.ok) return { error: "対象ページを再読み込みしてから開始してください。" };
+  await save(tabId, next);
+  if (manualGuard) await releaseManualGuard(states, manualGuard, tabId);
   return { ok: true };
 }
 

@@ -29,6 +29,8 @@ async function render() {
   const canStop = running || !!pendingSeat;
   const eventId = eventIdFromUrl(tab.url);
   const ready = isTargetTab(tab, eventId);
+  const canStart = ready && !elsewhere && !canStop;
+  const showReset = !!state && !canStop && !canStart;
   selection = { tabId: tab.id, id: state?.id, eventId };
   clearTimeout(refresh);
   if (canStop) {
@@ -36,7 +38,7 @@ async function render() {
     refresh = setTimeout(update, Math.max(100, expiresAt - Date.now() + 100));
   }
 
-  const targetId = pendingSeat?.eventId ?? state?.eventId ?? (!state && eventId);
+  const targetId = canStop ? pendingSeat?.eventId ?? state.eventId : eventId;
   target.textContent = targetId ? `対象イベント ${targetId}` : "";
   statusLabel.className = pendingSeat?.reminded || ["error", "unknown"].includes(state?.phase) ? "warning" : "";
   statusLabel.textContent = pendingSeat?.reminded ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
@@ -53,15 +55,16 @@ async function render() {
   toggle.textContent = pendingAmount ? "注意事項の確認と席数選択を中止" :
     pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
   toggle.classList.toggle("stop", canStop);
-  toggle.hidden = !!state && !canStop;
-  toggle.disabled = busy || (!canStop && (!ready || elsewhere || !!state));
+  toggle.hidden = showReset;
+  toggle.disabled = busy || (!canStop && !canStart);
   toggle.dataset.action = canStop ? "stop" : "start";
-  reset.hidden = !state || canStop;
+  reset.hidden = !showReset;
   reset.disabled = busy;
   reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
   note.textContent = pendingSeat?.reminded
     ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
     : pendingSeat ? "自動で開いた席の注意事項だけを確認します。10秒たっても閉じない場合は、もう一度通知します。申込・購入は手動です。"
+    : canStart && state ? `「監視を開始」を押すと、${guarded ? "全タブ" : "このタブ"}の手動操作モードを解除し、すぐにページを更新します。申込・購入を終えてから開始してください。`
     : guarded ? "JRAの全タブで確認欄と「次へ進む」を休止中です。申込・購入を終えてから解除してください。次の読み込みから通常に戻ります。"
     : running ? "イベント詳細のお知らせと、選択した席の注意事項を自動で確認します。受付と「1席」のクリック時に通知します。"
     : state ? "このタブで確認欄と「次へ進む」を休止中です。解除後は次の読み込みから通常に戻ります。"
