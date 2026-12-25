@@ -5,14 +5,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 // 監視タイマーと画面の再描画を別々に進め、同じ確認欄への二重操作を検出する。
-async function confirmationPage({ manual = false, monitoring = false, opening = false } = {}) {
+async function confirmationPage({ monitoring = false, opening = false } = {}) {
   const state = { id: "watch", eventId: "202611130000009039", token: "token" };
   const clicks = [];
   const messages = [];
   const listeners = {};
   const timers = new Set();
   let now = 0;
-  let observed, frame, target, receive, storageChanged, result;
+  let observed, frame, target, receive, result;
   const listen = (type, callback) => { (listeners[type] ??= []).push(callback); };
   const emit = (type, event = {}) => {
     for (const callback of listeners[type] ?? []) callback({ type, ...event });
@@ -76,17 +76,17 @@ async function confirmationPage({ manual = false, monitoring = false, opening = 
           return new Promise(resolve => {
             receive({ type: "openSeat", seat: { expiresAt: 3000 } }, {}, value => {
               result = value;
-              resolve({ manual: true });
+              resolve({ ok: true });
             });
           });
         }
-        return { manual, watch: monitoring ? state : undefined };
+        return { ok: true, watch: monitoring ? state : undefined };
       }
       return { ok: true };
     }
   };
   const context = vm.createContext({
-    document, window, chrome: { runtime, storage: { onChanged: { addListener(fn) { storageChanged = fn; } } } },
+    document, window, chrome: { runtime },
     location: { href: monitoring ? `https://jra-tickets.jp/EventDetail.aspx?event=${state.eventId}` : "https://jra-tickets.jp/Other.aspx" },
     performance: { getEntriesByType: () => [{ type: "navigate" }] },
     getComputedStyle: () => ({}), Date: { now: () => now },
@@ -105,8 +105,7 @@ async function confirmationPage({ manual = false, monitoring = false, opening = 
   return {
     ...modal, addModal, clicks, messages, emit, runtime, document,
     get result() { return result; },
-    guard() { storageChanged({ manualGuard: { newValue: "watch" } }, "local"); },
-    command(type) { receive({ type, id: "watch", alert: { id: "entry" } }, {}, () => {}); },
+    command(type) { receive({ type, id: type === "cancel" ? "watch" : "entry", alert: { id: "entry" } }, {}, () => {}); },
     render() { observed(); const run = frame; frame = null; run?.(); },
     async tick() {
       const [timer] = timers;
@@ -117,11 +116,10 @@ async function confirmationPage({ manual = false, monitoring = false, opening = 
   };
 }
 
-test("通知の有無、手動操作モード、監視停止にかかわらず共通の確認処理が動く", async () => {
-  for (const manual of [false, true]) {
-    const page = await confirmationPage({ manual });
-    page.guard();
-    page.command("cancel");
+test("監視開始前も停止後も、通知の有無にかかわらず共通の確認処理が動く", async () => {
+  for (const monitoring of [false, true]) {
+    const page = await confirmationPage({ monitoring });
+    if (monitoring) page.command("cancel");
     page.caption.innerText = "ご案内を確認しました";
     page.render();
     page.command("pageAlert");

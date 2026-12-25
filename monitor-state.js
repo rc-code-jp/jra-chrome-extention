@@ -1,4 +1,4 @@
-// 監視の進行状況はタブ単位。クリック後の保護だけはタブ消失・再起動をまたいで保持する。
+// 監視の進行状況と結果をタブごとに保存する。ブラウザ再起動後は再開しない。
 const storage = chrome.storage.session;
 const unknownResult = "クリック結果を確認できません。再試行せず、画面を手動で確認してください。";
 
@@ -23,7 +23,8 @@ async function save(tabId, state) {
 }
 
 async function updateBadge(tabId, state) {
-  const text = isMonitoring(state) ? "ON" : ["done", "amountClicked"].includes(state.phase) ? "済" : "!";
+  const text = isMonitoring(state) ? "ON" : state.phase === "stopped" ? "" :
+    ["done", "amountClicked"].includes(state.phase) ? "済" : "!";
   await chrome.action.setBadgeText({ tabId, text }).catch(() => {});
 }
 
@@ -43,6 +44,10 @@ async function fail(tabId, message) {
 function sendPageAlert(tabId, alert) {
   // クリック直後の遷移で宛先が消えても、同じタブの次のページには ready で渡す。
   chrome.tabs.sendMessage(tabId, { type: "pageAlert", alert }, { frameId: 0 }).catch(() => {});
+}
+
+function dismissPageAlert(tabId, id) {
+  chrome.tabs.sendMessage(tabId, { type: "dismissAlert", id }).catch(() => {});
 }
 
 // 監視ごとに受付の結果だけを通知する。以後の進捗や席数選択の結果はポップアップに残す。
@@ -83,9 +88,7 @@ function cancelSeat(tabId, state, reason) {
 // ワーカーが処理途中で終了しても、次のメッセージで状態を照合する。
 // タイムアウトした操作を自動再開したり、クリックを再送したりしない。
 async function snapshot() {
-  const [states, { manualGuard }] = await Promise.all([
-    storage.get(null), chrome.storage.local.get("manualGuard")
-  ]);
+  const states = await storage.get(null);
   for (const [key, state] of Object.entries(states)) {
     const tabId = Number(key);
     if (state.seat && state.seat.expiresAt <= Date.now()) {
@@ -93,16 +96,15 @@ async function snapshot() {
         ? "待機時間内に「1席」を選択できる状態になりませんでした。"
         : "待機時間内に座席一覧を確認できませんでした。";
       await cancelSeat(tabId, state, reason);
-    } else if (!isMonitoring(state)) {
-      continue;
-    } else if (manualGuard === state.id) {
+    } else if (state.phase === "clicking") {
+      // 通常は同じキュー内で結果まで保存される。送信途中で終了した場合だけここに来る。
       await finish(tabId, state.id, "unknown", unknownResult);
-    } else if (state.expiresAt <= Date.now()) {
+    } else if (isMonitoring(state) && state.expiresAt <= Date.now()) {
       await fail(tabId, "監視の応答が途切れたため停止しました。画面を確認してください。");
     } else {
       continue;
     }
     states[key] = (await storage.get(key))[key];
   }
-  return { states, manualGuard };
+  return states;
 }

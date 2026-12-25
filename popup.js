@@ -5,7 +5,6 @@ const target = document.getElementById("target");
 const note = document.getElementById("note");
 const instructions = `開始時にすぐページを更新し、満席やボタンが無効な間は${REFRESH_TIME_LABEL}に更新します。${note.textContent}`;
 const toggle = document.getElementById("toggle");
-const reset = document.getElementById("reset");
 const error = document.getElementById("error");
 const testNotification = document.getElementById("test-notification");
 const notificationResult = document.getElementById("notification-result");
@@ -22,7 +21,7 @@ async function render() {
   if (current !== revision) return;
   if (!result || result.error) return showError();
 
-  const { state, elsewhere, protected: guarded } = result;
+  const { state, elsewhere } = result;
   const running = isMonitoring(state);
   const pendingSeat = state?.seat;
   const pendingAmount = pendingSeat?.step === "amount";
@@ -30,7 +29,6 @@ async function render() {
   const eventId = eventIdFromUrl(tab.url);
   const ready = isTargetTab(tab, eventId);
   const canStart = ready && !elsewhere && !canStop;
-  const showReset = !!state && !canStop && !canStart;
   selection = { tabId: tab.id, id: state?.id, eventId };
   clearTimeout(refresh);
   if (canStop) {
@@ -41,38 +39,34 @@ async function render() {
   const targetId = canStop ? pendingSeat?.eventId ?? state.eventId : eventId;
   target.textContent = targetId ? `対象イベント ${targetId}` : "";
   statusLabel.className = pendingSeat?.noticeWaiting || ["error", "unknown", "amountFailed"].includes(state?.phase) ? "warning" : "";
-  statusLabel.textContent = pendingSeat?.noticeWaiting ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
+  statusLabel.textContent = elsewhere ? "別のタブで監視中" :
+    pendingSeat?.noticeWaiting ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
     state?.phase === "amountFailed" ? "「1席」を選択できませんでした" :
     state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
     running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
-    state?.phase === "unknown" ? "クリック結果不明・監視終了" : guarded ? "手動操作中" : "停止中";
-  message.textContent = state?.message ?? (ready
+    state?.phase === "unknown" ? "クリック結果不明・監視終了" : "停止中";
+  message.textContent = elsewhere ? "監視を停止するには、監視を開始したタブで操作してください。" :
+    state?.message ?? (ready
     ? "表示中のイベントで指定席の残席発売を監視できます。"
-    : "ログイン後、対象イベントの発売スケジュールを開いてください。");
-  if (elsewhere) message.textContent += " 別のタブで監視中です。停止はそのタブで行ってください。";
+    : "ログイン後、イベント詳細ページで「発売スケジュール」を開いてください。");
   notificationErrors.textContent = state?.notificationErrors?.join(" ") ?? "";
   notificationErrors.hidden = !notificationErrors.textContent;
 
   toggle.textContent = pendingAmount ? "席数の自動選択を中止" :
     pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
   toggle.classList.toggle("stop", canStop);
-  toggle.hidden = showReset;
   toggle.disabled = busy || (!canStop && !canStart);
   toggle.dataset.action = canStop ? "stop" : "start";
-  reset.hidden = !showReset;
-  reset.disabled = busy;
-  reset.textContent = guarded ? "全タブの手動操作モードを解除" : "このタブの手動操作モードを解除";
   note.textContent = pendingSeat?.noticeWaiting
     ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
     : pendingSeat ? "確認モーダルは常に自動で閉じます。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
-    : canStart && state ? `「監視を開始」を押すと、${guarded ? "全タブ" : "このタブ"}の手動操作モードを解除し、すぐにページを更新します。申込・購入を終えてから開始してください。`
-    : running ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"
-    : state ? "手動操作中も確認モーダルは自動で閉じます。席数の選択や申込・購入は手動です。"
+    : running || elsewhere ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"
+    : !ready ? "確認モーダルは常に自動で閉じます。手動で開いた席では、ご自身で席数を選んでください。申込・購入は手動です。"
     : instructions;
 }
 
 function showError() {
-  toggle.disabled = reset.disabled = true;
+  toggle.disabled = true;
   error.textContent = "状態を取得できません。ポップアップを開き直してください。";
 }
 
@@ -83,7 +77,7 @@ function update() {
 async function send(type) {
   if (busy || !selection) return;
   busy = true;
-  toggle.disabled = reset.disabled = true;
+  toggle.disabled = true;
   error.textContent = "";
   try {
     const result = await chrome.runtime.sendMessage({ type, ...selection });
@@ -118,10 +112,9 @@ async function sendTestNotification() {
 }
 
 toggle.addEventListener("click", () => send(toggle.dataset.action));
-reset.addEventListener("click", () => send("reset"));
 testNotification.addEventListener("click", sendTestNotification);
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" || changes.manualGuard) update();
+  if (area === "session") update();
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (id === selection?.tabId && (change.status || change.url)) update();

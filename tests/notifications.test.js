@@ -82,8 +82,9 @@ async function startMonitor() {
   assert.notEqual(watch.token, token);
   token = watch.token;
   return {
-    ...background, tab, commands,
+    ...background, tab, page, seats, commands,
     found: () => send({ type: "found", token }, page),
+    stop: () => send({ type: "stop", tabId: tab.id, id: watch.id }, popup),
     dismiss: id => send({ type: "dismissAlert", id }, seats),
     status: () => send({ type: "status", tabId: tab.id }, popup),
     report: (type, sender = seats, reason) => send({ type, token, navigate: true, reason }, sender)
@@ -98,6 +99,85 @@ function assertSingleNotification({ notices, sounds, pageAlerts }) {
   assert.match(pageAlerts[0].title, /残席発売/);
   assert.equal(pageAlerts[0].id, notices[0].id);
 }
+
+test("受付を自分で押したら監視を停止し、遅れた検出報告でも自動操作を行わない", async () => {
+  const { chrome, found, report, page, status, commands, notices, badges } = await startMonitor();
+  await report("manual", page);
+  await found();
+  await report("ready");
+  const { state } = await status();
+  assert.equal(state.phase, "stopped");
+  assert.equal(state.seat, undefined);
+  assert.deepEqual(commands, ["start"]);
+  assert.equal(notices.length, 1);
+  assert.equal(badges.at(-1), "");
+  assert.deepEqual(await chrome.storage.local.get(null), {});
+});
+
+test("監視タブから開いた別タブには、監視も座席選択も通知も引き継がない", async () => {
+  const monitor = await startMonitor();
+  const { chrome, found, report, seats, commands } = monitor;
+  const other = { ...seats, tab: { id: 2, openerTabId: 1 }, documentId: "other" };
+  for (const afterEntry of [false, true]) {
+    if (afterEntry) await found();
+    const response = await report("ready", other);
+    assert.equal(response.ok, true);
+    assert.equal(response.watch, undefined);
+    assert.equal(response.pageAlert, undefined);
+    assert.equal((await chrome.storage.session.get("2"))[2], undefined);
+  }
+  assert.deepEqual(commands, ["start", "click"]);
+  await report("ready");
+  await report("amountReady", other);
+  assert.deepEqual(commands, ["start", "click", "openSeat"]);
+  await report("amountReady");
+  assert.equal(commands.at(-1), "clickAmount");
+  assertSingleNotification(monitor);
+});
+
+test("受付の送信直前に停止した場合は、クリックも結果不明の通知も行わない", async () => {
+  const { chrome, stop, found, status, commands, notices } = await startMonitor();
+  const session = chrome.storage.session;
+  const save = session.set;
+  let stopped;
+  session.set = async values => {
+    await save(values);
+    if (values[1].phase === "clicking") stopped = stop();
+  };
+  await found();
+  assert.equal((await stopped).ok, true);
+  assert.equal((await status()).state, undefined);
+  assert.deepEqual(commands, ["start", "cancel"]);
+  assert.equal(notices.length, 0);
+});
+
+test("受付の送信中にワーカーが終了しても、再起動後に再送せず結果不明を一度だけ通知する", async () => {
+  const { chrome, found, page, status } = await startMonitor();
+  const { state } = await status();
+  let saved;
+  const send = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (tabId, message) => {
+    if (message.type === "click") saved = await chrome.storage.session.get(null);
+    return send(tabId, message);
+  };
+  await found();
+  assert.deepEqual(saved[1], { id: state.id, phase: "clicking" });
+
+  // クリック応答が届く前のセッションだけを別のワーカーに引き継ぐ。
+  const restarted = worker();
+  await restarted.chrome.storage.session.set(saved);
+  const commands = [];
+  restarted.chrome.tabs.sendMessage = async (tabId, message) => { commands.push(message.type); };
+  const report = message => new Promise(resolve => restarted.receive(message, page, resolve));
+  await report({ type: "found", token: state.token });
+  const response = await report({ type: "ready", reload: true });
+  assert.equal(response.watch, undefined);
+  assert.match(response.pageAlert.message, /クリック結果を確認できません/);
+  assert.equal((await restarted.chrome.storage.session.get("1"))[1].phase, "unknown");
+  assert.deepEqual(commands, ["pageAlert"]);
+  assert.equal(restarted.notices.length, 1);
+  assert.equal(restarted.sounds.length, 1);
+});
 
 test("受付時に1回だけ通知し、確認待ちや「1席」のクリック後も同じ帯を維持する", async () => {
   const monitor = await startMonitor();
@@ -157,7 +237,7 @@ test("「1席」の中止理由はポップアップだけに残し、古い画�
   await report("amountCancel", undefined, reason);
   await report("amountCancel", undefined, reason);
   const result = await status();
-  assert.equal(result.protected, true);
+  assert.equal(result.protected, undefined);
   assert.equal(result.state.phase, "amountFailed");
   assert.equal(result.state.seat, null);
   assert.equal(result.state.message, reason);
@@ -165,17 +245,21 @@ test("「1席」の中止理由はポップアップだけに残し、古い画�
   assertSingleNotification(monitor);
 });
 
-test("ログアウトすると受付通知を閉じ、同じ受付に戻っても通知を復元しない", async () => {
-  const { found, report, status, commands } = await startMonitor();
-  await found();
-  await report("ready");
-  await report("amountReady");
-  assert.ok((await status()).state.pageAlert);
-  await report("logout");
-  assert.equal(commands.at(-1), "dismissAlert");
-  const restored = await report("ready");
-  assert.equal(restored.manual, true);
-  assert.equal(restored.pageAlert, undefined);
+test("席数選択中も選択後も、ログアウトで受付通知を閉じ、同じ受付に戻っても復元しない", async () => {
+  for (const selected of [false, true]) {
+    const { found, report, status, commands } = await startMonitor();
+    await found();
+    await report("ready");
+    if (selected) await report("amountReady");
+    assert.ok((await status()).state.pageAlert);
+    await report("logout");
+    assert.ok(commands.includes("dismissAlert"));
+    assert.equal(commands.includes("cancelAmount"), !selected);
+    assert.equal((await status()).state.seat, null);
+    const restored = await report("ready");
+    assert.equal(restored.ok, true);
+    assert.equal(restored.pageAlert, undefined);
+  }
 });
 
 test("「1席」の最終確認で失敗した場合は追加通知せず、クリックを再送しない", async () => {
@@ -217,8 +301,8 @@ test("席数選択の待機を開始できない場合も受付の帯に操作�
   const send = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (tabId, message, options) => message.type === "openSeat"
     ? { clicked: true, waiting: false, name: "指定席A" } : send(tabId, message, options);
-  const { pageAlert, manual } = await report("ready");
-  assert.equal(manual, true);
+  const { pageAlert, ok } = await report("ready");
+  assert.equal(ok, true);
   assert.equal(pageAlert.id, pageAlerts.at(-1).id);
   assert.match(pageAlert.title, /残席発売/);
   assert.equal(pageAlerts.length, 1);
@@ -242,7 +326,7 @@ test("受付結果の保存前は通知せず、通知中の状態を復元し�
   };
   const respond = chrome.runtime.sendMessage;
   chrome.runtime.sendMessage = async message => {
-    const { states } = await context.snapshot();
+    const states = await context.snapshot();
     assert.equal(states[1].phase, "done");
     return respond(message);
   };

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JRAチケット 確認チェック",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "minimum_chrome_version": "109",
   "description": "JRAチケットの確認操作、空席のない座席行の非表示、指定席の残席監視、受付後の「おまかせ席選択」と「1席」のクリック・通知を行います。",
   "permissions": ["activeTab", "storage", "notifications", "offscreen"],

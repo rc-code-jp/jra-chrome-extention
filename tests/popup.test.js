@@ -7,24 +7,24 @@ const { worker } = require("./worker.js");
 
 const eventId = "202611120000009038";
 const eventUrl = `https://jra-tickets.jp/EventDetail.aspx?event=${eventId}`;
-const previous = { id: "previous", phase: "amountClicked" };
-const manual = { id: "manual", phase: "manual" };
+const previous = { id: "previous", phase: "amountClicked", pageAlert: { id: "previous-entry" } };
 
 // ポップアップとワーカーの両方を読み込み、ページ側からの初回更新依頼まで再現する。
-async function openPopup({ states = {}, manualGuard, url = eventUrl } = {}) {
+async function openPopup({ states = {}, url = eventUrl } = {}) {
   const { chrome, receive } = worker();
-  const { local, session } = chrome.storage;
+  const { session } = chrome.storage;
   await session.set(states);
-  if (manualGuard) await local.set({ manualGuard });
   const tab = { id: 1, active: true, status: "complete", url };
   const popup = { url: chrome.runtime.getURL("popup.html") };
   const send = (message, sender = popup) => new Promise(resolve => receive(message, sender, resolve));
   const commands = [];
+  const dismissed = [];
   let reload;
   chrome.tabs.get = async () => tab;
   chrome.tabs.query = async () => [tab];
   chrome.tabs.sendMessage = async (tabId, message) => {
     commands.push(message.type);
+    if (message.type === "dismissAlert") dismissed.push({ tabId, id: message.id });
     if (message.type === "start") {
       reload = send({ type: "reload", token: message.token }, { tab, url, frameId: 0, documentId: "old" });
     }
@@ -40,6 +40,7 @@ async function openPopup({ states = {}, manualGuard, url = eventUrl } = {}) {
       addEventListener(type, handler) { this[type] = handler; }
     };
   }
+  elements.note.textContent = html.match(/<p id="note">([^<]*)<\/p>/)[1];
   const context = vm.createContext({
     chrome: { tabs: chrome.tabs, runtime: { sendMessage: send }, storage: { onChanged: { addListener() {} } } },
     document: { getElementById: id => elements[id] },
@@ -50,33 +51,38 @@ async function openPopup({ states = {}, manualGuard, url = eventUrl } = {}) {
   }
   await new Promise(setImmediate);
   return {
-    ...elements, tab, chrome, commands, send,
+    ...elements, tab, chrome, commands, dismissed, send,
     get reload() { return reload; },
-    states: () => session.get(null),
-    guard: async () => (await local.get("manualGuard")).manualGuard
+    states: () => session.get(null)
   };
 }
 
-test("全タブの保護中も「監視を開始」だけで解除と初回更新を行い、無関係なタブは保護する", async () => {
-  // 直前の監視タブが同じ場合、別の場合、すでに閉じている場合。
-  for (const states of [{ 1: previous }, { 1: { ...manual, id: "local" }, 2: previous }, {}]) {
-    const ui = await openPopup({ states: { ...states, 3: manual }, manualGuard: previous.id });
-    assert.equal(ui.toggle.hidden, false);
+test("更新時に旧バージョンの識別子だけを削除する", async () => {
+  const { chrome, installed } = worker();
+  await chrome.storage.local.set({ manualGuard: "old", other: "keep" });
+  await installed({ reason: "update" });
+  assert.deepEqual(await chrome.storage.local.get(null), { other: "keep" });
+});
+
+test("監視を開始すると同じタブでも別タブでも前回の通知を閉じ、すぐに初回更新する", async () => {
+  for (const previousTab of [1, 2, null]) {
+    const states = previousTab ? { [previousTab]: previous } : {};
+    const ui = await openPopup({ states });
     assert.equal(ui.toggle.disabled, false);
     assert.equal(ui.toggle.textContent, "監視を開始");
-    assert.equal(ui.reset.hidden, true);
+    assert.match(ui.note.textContent, /毎分05秒と10秒に更新します/);
+    assert.equal(ui.reset, undefined);
+    assert.equal(ui.status.textContent, previousTab === 1 ? "「1席」クリック済み" : "停止中");
     assert.match(ui.target.textContent, new RegExp(eventId));
-    assert.equal(await ui.guard(), previous.id);
     await ui.toggle.click();
     assert.equal((await ui.reload).ok, true);
     const current = await ui.states();
-    assert.equal(await ui.guard(), undefined);
     assert.equal(current[1].phase, "reloading");
     assert.equal(current[1].eventId, eventId);
     assert.notEqual(current[1].id, previous.id);
     assert.equal(current[2], undefined);
-    assert.deepEqual(current[3], manual);
-    assert.deepEqual(ui.commands, ["start"]);
+    assert.deepEqual(ui.commands, previousTab ? ["start", "dismissAlert"] : ["start"]);
+    assert.deepEqual(ui.dismissed, previousTab ? [{ tabId: previousTab, id: previous.pageAlert.id }] : []);
     const page = { tab: ui.tab, url: eventUrl, frameId: 0, documentId: "new" };
     const { watch } = await ui.send({ type: "ready", reload: true }, page);
     assert.equal(watch.phase, "checking");
@@ -84,10 +90,10 @@ test("全タブの保護中も「監視を開始」だけで解除と初回更�
   }
 });
 
-test("タブ単独の手動操作や異常停止からも、解除の操作なしで再開する", async () => {
-  for (const phase of ["manual", "error"]) {
-    const ui = await openPopup({ states: { 1: { ...manual, phase } } });
-    assert.equal(ui.reset.hidden, true);
+test("手動操作による停止や異常停止の後も開始ボタンで再開する", async () => {
+  for (const phase of ["stopped", "error", "unknown"]) {
+    const ui = await openPopup({ states: { 1: { id: "old", phase } } });
+    assert.equal(ui.reset, undefined);
     assert.equal(ui.toggle.disabled, false);
     await ui.toggle.click();
     assert.equal((await ui.reload).ok, true);
@@ -95,77 +101,82 @@ test("タブ単独の手動操作や異常停止からも、解除の操作な�
   }
 });
 
-test("開始できない場合や表示後に保護が切り替わった場合は手動操作を維持する", async () => {
-  for (const reason of ["移動中", "応答なし", "別の保護"]) {
-    const ui = await openPopup({ states: { 1: previous }, manualGuard: previous.id });
+test("開始できない場合やポップアップの表示後に状態が変わった場合は通知と結果を残す", async () => {
+  for (const reason of ["移動中", "応答なし", "状態変更"]) {
+    const ui = await openPopup({ states: { 1: previous } });
     if (reason === "移動中") ui.tab.pendingUrl = eventUrl;
     if (reason === "応答なし") ui.chrome.tabs.sendMessage = async () => undefined;
-    if (reason === "別の保護") await ui.chrome.storage.local.set({ manualGuard: "new" });
+    if (reason === "状態変更") await ui.chrome.storage.session.set({ 1: { ...previous, id: "new" } });
+    const before = await ui.states();
     await ui.toggle.click();
     assert.ok(ui.error.textContent);
-    assert.equal(await ui.guard(), reason === "別の保護" ? "new" : previous.id);
-    assert.deepEqual((await ui.states())[1], previous);
+    assert.deepEqual(await ui.states(), before);
     assert.deepEqual(ui.commands, []);
   }
 });
 
 test("別のタブで監視中なら、新しい監視を始めずに元の状態を保つ", async () => {
   const running = { id: "active", phase: "waiting", expiresAt: Date.now() + 60_000 };
-  const states = { 1: manual, 2: running };
+  const states = { 2: running };
   const ui = await openPopup({ states });
   assert.equal(ui.toggle.disabled, true);
-  const result = await ui.send({ type: "start", tabId: 1, eventId, id: manual.id });
+  assert.equal(ui.status.textContent, "別のタブで監視中");
+  const result = await ui.send({ type: "start", tabId: 1, eventId });
   assert.ok(result.error);
   assert.deepEqual(await ui.states(), states);
   assert.deepEqual(ui.commands, []);
 });
 
-test("座席選択中は中止ボタンを表示し、開始依頼が届いても保護を解除しない", async () => {
+test("座席選択中は別タブから開始できず、中止後はすぐに監視を開始できる", async () => {
   for (const step of ["open", "amount"]) {
     const seat = { step, expiresAt: Date.now() + 30_000, eventId };
-    const ui = await openPopup({ states: { 2: { ...previous, phase: "done", seat } }, manualGuard: previous.id });
+    const ui = await openPopup({ states: { 2: { ...previous, phase: "done", message: "受付済み", seat } } });
     assert.equal(ui.toggle.dataset.action, "stop");
-    assert.equal(ui.reset.hidden, true);
+    assert.match(ui.toggle.textContent, /中止/);
     const result = await ui.send({ type: "start", tabId: 1, eventId, id: previous.id });
     assert.ok(result.error);
-    assert.equal(await ui.guard(), previous.id);
     assert.deepEqual((await ui.states())[2].seat, seat);
     assert.deepEqual(ui.commands, []);
     await ui.toggle.click();
     assert.equal((await ui.states())[2].seat, null);
-    assert.equal(await ui.guard(), previous.id);
+    assert.deepEqual(ui.commands, step === "amount" ? ["cancelAmount"] : []);
+    await new Promise(setImmediate);
+    assert.equal(ui.toggle.textContent, "監視を開始");
+    assert.equal(ui.toggle.disabled, false);
+    await ui.toggle.click();
+    assert.equal((await ui.reload).ok, true);
   }
 });
 
-test("イベント詳細以外では監視を始めずに手動操作モードだけを解除できる", async () => {
-  const ui = await openPopup({ url: "https://jra-tickets.jp/", manualGuard: previous.id });
-  assert.equal(ui.toggle.hidden, true);
-  assert.equal(ui.reset.hidden, false);
-  await ui.reset.click();
-  assert.equal(await ui.guard(), undefined);
+test("イベント詳細以外では開始ボタンを無効にし、解除ボタンは設けない", async () => {
+  const ui = await openPopup({ url: "https://jra-tickets.jp/" });
+  assert.equal(ui.status.textContent, "停止中");
+  assert.equal(ui.toggle.disabled, true);
+  assert.equal(ui.reset, undefined);
+  assert.match(ui.message.textContent, /イベント詳細ページ/);
   assert.deepEqual(ui.commands, []);
 });
 
-test("席数選択に失敗したら、ポップアップに理由を残して手動操作を保護する", async () => {
+test("席数選択に失敗したら、ポップアップに理由を残す", async () => {
   const state = { id: "failed", phase: "amountFailed", message: "「1席」の送信先が変わりました。" };
   const ui = await openPopup({
-    states: { 1: state }, manualGuard: state.id,
+    states: { 1: state },
     url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
   });
   assert.equal(ui.status.className, "warning");
   assert.match(ui.status.textContent, /「1席」を選択できません/);
   assert.equal(ui.message.textContent, state.message);
-  assert.equal(await ui.guard(), state.id);
+  assert.equal(ui.toggle.disabled, true);
   assert.deepEqual(ui.commands, []);
 });
 
-test("手動操作モードでも通知の有無にかかわらず確認モーダルは自動で閉じると案内する", async () => {
+test("監視終了後は通知の有無にかかわらず確認モーダルを常時閉じると案内する", async () => {
   for (const pageAlert of [null, { id: "entry" }]) {
     const ui = await openPopup({
-      states: { 1: { ...previous, pageAlert } }, manualGuard: previous.id,
+      states: { 1: { ...previous, pageAlert } },
       url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
     });
-    assert.match(ui.note.textContent, /手動操作中も確認モーダルは自動で閉じます/);
-    assert.equal(ui.reset.hidden, false);
+    assert.match(ui.note.textContent, /確認モーダルは常に自動で閉じます/);
+    assert.equal(ui.reset, undefined);
   }
 });

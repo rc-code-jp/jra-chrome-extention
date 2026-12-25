@@ -20,11 +20,12 @@ function worker() {
   const badges = [];
   const pageAlerts = [];
   const event = { addListener() {} };
-  let receive;
+  let receive, installed;
   const chrome = {
     runtime: {
       getURL: file => "chrome-extension://test/" + file,
       getContexts: async () => documents,
+      onInstalled: { addListener(handler) { installed = handler; } },
       onMessage: { addListener(handler) { receive = handler; } },
       async sendMessage(message) {
         sounds.push(message.type);
@@ -61,7 +62,7 @@ function worker() {
     const sender = { url: chrome.runtime.getURL("popup.html") };
     return new Promise(resolve => receive({ type: "testNotification", tabId }, sender, resolve));
   }
-  return { chrome, context, notices, documents, sounds, badges, pageAlerts, receive, sendTest };
+  return { chrome, context, notices, documents, sounds, badges, pageAlerts, receive, installed, sendTest };
 }
 
 module.exports = { worker };

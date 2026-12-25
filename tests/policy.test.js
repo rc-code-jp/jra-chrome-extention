@@ -89,7 +89,7 @@ test("古い文書やトークン、更新中・停止後の検出報告を拒�
   assert.equal(acceptsReport(state, { ...found, token: "old" }, "doc"), false);
   assert.equal(acceptsReport(null, found, "doc"), false);
   assert.equal(acceptsReport({ ...state, phase: "reloading" }, found, "doc"), false);
-  for (const phase of ["done", "manual", "error", "unknown"]) {
+  for (const phase of ["clicking", "done", "stopped", "error", "unknown"]) {
     assert.equal(isMonitoring({ phase }), false);
     assert.equal(acceptsReport({ ...state, phase }, found, "doc"), false);
   }

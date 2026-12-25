@@ -29,77 +29,59 @@ async function sendToTab(tabId, message, documentId) {
   }
 }
 
-async function releaseManualGuard(states, guardId, newWatchTabId) {
-  for (const [key, item] of Object.entries(states)) {
-    if (item.id === guardId && Number(key) !== newWatchTabId) await clearTab(Number(key));
-  }
-  await chrome.storage.local.remove("manualGuard");
-}
-
-async function control({ type, tabId, id, eventId }, { states, manualGuard }) {
-  const state = states[tabId];
+async function control({ type, tabId, id, eventId }, states) {
   const running = Object.values(states).find(isMonitoring);
-  const owner = manualGuard && Object.values(states).find(item => item.id === manualGuard);
+  // 座席選択は別タブからも中止できる。終了後は表示中のタブの結果だけを返す。
+  const pending = Object.entries(states).find(([, item]) => item.seat);
+  const state = pending?.[1] ?? states[tabId];
   if (type === "status") {
-    const fallback = { id: manualGuard, phase: "manual", message: "残席監視後の手動操作モードです。" };
-    return {
-      state: manualGuard ? owner || fallback : state,
-      protected: !!manualGuard, elsewhere: !!running && running !== state
-    };
+    return { state, elsewhere: !!running && running !== state };
   }
 
-  // ポップアップを開いた後に別の操作が始まっていたら、その保護を解除しない。
-  if ((id ?? null) !== (manualGuard ?? state?.id ?? null)) {
+  // 古いポップアップから別の監視を操作させない。
+  if ((id ?? null) !== (state?.id ?? null)) {
     return { error: "状態が変わりました。表示を確認してください。" };
   }
-  if (type === "reset" && manualGuard && !owner?.seat) {
-    await releaseManualGuard(states, manualGuard);
-    return { ok: true };
-  }
-  if (type === "stop" && manualGuard) {
-    const pending = Object.entries(states).find(([, item]) => item.id === id && item.seat);
+  if (type === "stop") {
     if (pending) {
-      await cancelSeat(Number(pending[0]), pending[1]);
+      await cancelSeat(Number(pending[0]), state);
       return { ok: true };
     }
-  }
-  if (type === "stop" || type === "reset") {
-    if (manualGuard || !state || (type === "stop") !== isMonitoring(state)) {
-      return { error: "状態が変わりました。表示を確認してください。" };
-    }
+    if (!isMonitoring(state)) return { error: "監視は終了しています。" };
     await clearTab(tabId);
     await sendToTab(tabId, { type: "cancel", id }, state.documentId);
     return { ok: true };
   }
 
+  if (type !== "start") return { error: "操作を確認できません。" };
+  if (running || pending) return { error: "監視または座席選択が進行中です。" };
   const tab = await chrome.tabs.get(tabId);
-  if (type !== "start" || !tab.active || !isTargetTab(tab, eventId)) {
+  if (!tab.active || !isTargetTab(tab, eventId)) {
     return { error: "イベント詳細ページを開き、読み込み後に開始してください。" };
-  }
-  if (running || Object.values(states).some(item => item.seat)) {
-    return { error: "監視または座席選択が進行中です。" };
   }
 
   const next = starting(eventId);
-  // ページが開始を受け付けるまでは手動操作の保護を維持する。
-  // ページからの更新依頼は、この処理の完了後にキューで受け付ける。
+  // ページが開始を受け付けてから、前回の監視結果と通知を片付ける。
   const response = await sendToTab(tabId, { type: "start", ...next });
   if (!response?.ok) return { error: "対象ページを再読み込みしてから開始してください。" };
   await save(tabId, next);
-  if (manualGuard) await releaseManualGuard(states, manualGuard, tabId);
+  for (const [key, previous] of Object.entries(states)) {
+    if (previous.pageAlert) dismissPageAlert(Number(key), previous.pageAlert.id);
+    if (Number(key) !== tabId) await clearTab(Number(key));
+  }
   return { ok: true };
 }
 
 async function clickOnce(tabId, documentId, state) {
   const { id, token, eventId } = state;
-  // 送信前に保護を永続化する。途中でワーカーが終了しても次回は結果不明として扱う。
-  await chrome.storage.local.set({ manualGuard: id });
+  // 送信前に監視トークンを消費する。途中でワーカーが終了しても再送しない。
+  await storage.set({ [tabId]: { id, phase: "clicking" } });
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (interrupted(id) || !isTargetTab(tab, eventId)) {
-    await chrome.storage.local.remove("manualGuard");
-    if (!interrupted(id)) await fail(tabId, "クリック前にページが移動したため停止しました。");
-    return;
+  if (interrupted(id)) {
+    // まだ送信していないので、キューにある停止・ログアウト処理に元の監視を渡す。
+    return storage.set({ [tabId]: state });
   }
+  if (!isTargetTab(tab, eventId)) return fail(tabId, "クリック前にページが移動したため停止しました。");
   const result = await sendToTab(tabId, {
     type: "click", token, expiresAt: Date.now() + CLICK_TIMEOUT_MS
   }, documentId);
@@ -155,7 +137,7 @@ async function canContinueSeat(tabId, state, sender) {
 async function selectAmountOnce(tabId, state, sender) {
   const seat = state.seat;
   const unknown = "「1席」のクリック結果を確認できません。再試行せず、画面を確認してください。";
-  // 遷移で応答が失われても再度送信しない。確認操作の保護は維持する。
+  // 遷移で応答が失われても再度送信しない。
   const consumed = { ...state, seat: null, phase: "unknown", message: unknown };
   await save(tabId, consumed);
   if (!await canContinueSeat(tabId, state, sender)) {
@@ -175,71 +157,62 @@ async function selectAmountOnce(tabId, state, sender) {
 
 async function handle(message, sender, popup) {
   if (!popup && (!sender.tab || sender.frameId !== 0 || !sender.documentId)) return;
-  const context = await snapshot();
-  if (popup) return control(message, context);
+  const states = await snapshot();
+  if (popup) return control(message, states);
 
-  const { id: tabId, openerTabId } = sender.tab;
-  const { states, manualGuard } = context;
+  const tabId = sender.tab.id;
   const state = states[tabId];
   if (message.type === "logout") {
     for (const [key, item] of Object.entries(states)) {
       if (isMonitoring(item)) await fail(Number(key), "ログアウト操作を検出したため停止しました。");
-      if (item.seat) await cancelSeat(Number(key), item);
-      else if (item.pageAlert) {
+      if (item.pageAlert) dismissPageAlert(Number(key), item.pageAlert.id);
+      if (item.seat) {
+        await cancelSeat(Number(key), { ...item, pageAlert: null });
+      } else if (item.pageAlert) {
         await storage.set({ [key]: { ...item, pageAlert: null } });
-        chrome.tabs.sendMessage(Number(key), { type: "dismissAlert", id: item.pageAlert.id }).catch(() => {});
       }
     }
     return;
   }
-  if (manualGuard) {
-    if (message.type === "dismissAlert" && state?.id === manualGuard && state.pageAlert && state.pageAlert.id === message.id) {
-      await storage.set({ [tabId]: { ...state, pageAlert: null } });
-      return { ok: true };
-    }
-    if (state?.seat && state.id === manualGuard) {
-      const seat = state.seat;
-      if (message.type === "ready" && seat.step === "open") {
-        await openSeatOnce(tabId, state, sender, message.navigate);
-      } else if (message.type === "ready" && seat.documentId !== sender.documentId) {
-        await cancelSeat(tabId, state, "座席一覧が再読み込みされたか、別の画面に移動しました。");
-      } else if (canSelectAmount(seat, sender, message.token, Date.now())) {
-        if (message.type === "noticeWaiting" && !seat.noticeWaiting && await canContinueSeat(tabId, state, sender)) {
-          await save(tabId, {
-            ...state, seat: { ...seat, noticeWaiting: true },
-            message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
-          });
-        }
-        if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
-        if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
-      }
-    }
-    if (message.type === "ready" && state?.id === manualGuard && state.pageAlert) {
-      return { manual: true, pageAlert: state.pageAlert };
-    }
-    return { manual: true };
+  if (message.type === "dismissAlert" && state?.pageAlert && state.pageAlert.id === message.id) {
+    await storage.set({ [tabId]: { ...state, pageAlert: null } });
+    return { ok: true };
   }
+
+  const seat = state?.seat;
   if (message.type === "ready") {
-    if (!state && states[openerTabId]) {
-      await save(tabId, { id: crypto.randomUUID(), phase: "manual", message: "監視タブから開いたため手動操作にしています。" });
-      return { manual: true };
+    if (seat?.step === "open") {
+      await openSeatOnce(tabId, state, sender, message.navigate);
+    } else if (seat && seat.documentId !== sender.documentId) {
+      await cancelSeat(tabId, state, "座席一覧が再読み込みされたか、別の画面に移動しました。");
     }
-    if (!isMonitoring(state)) return { manual: !!state };
-    if (interrupted(state.id)) return { manual: true };
+    if (!isMonitoring(state)) return { ok: true, pageAlert: state?.pageAlert ?? undefined };
+    if (interrupted(state.id)) return { ok: true };
     if (!canResume(state, sender, message.reload)) {
       await fail(tabId, "監視による更新以外の画面遷移を検出しました。");
-      return { manual: true };
+      return { ok: true };
     }
-    if (state.phase === "checking") return { manual: true, watch: state };
+    if (state.phase === "checking") return { ok: true, watch: state };
     const next = checking(state, sender.documentId);
     await save(tabId, next);
-    return { manual: true, watch: next };
+    return { ok: true, watch: next };
+  }
+
+  if (canSelectAmount(seat, sender, message.token, Date.now())) {
+    if (message.type === "noticeWaiting" && !seat.noticeWaiting && await canContinueSeat(tabId, state, sender)) {
+      await save(tabId, {
+        ...state, seat: { ...seat, noticeWaiting: true },
+        message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
+      });
+    }
+    if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
+    if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
+    return;
   }
 
   if (!acceptsReport(state, message, sender.documentId) || interrupted(state.id)) return;
   if (message.type === "manual") {
-    await chrome.storage.local.set({ manualGuard: state.id });
-    return finish(tabId, state.id, "manual", "手動操作を検出し、自動クリックを取り消しました。");
+    return finish(tabId, state.id, "stopped", "手動操作を検出し、自動クリックを取り消しました。");
   }
   if (message.type === "error") return fail(tabId, message.reason);
   const tab = await chrome.tabs.get(tabId);
@@ -276,7 +249,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (message.type === "playNotificationSound") return;
-  const stop = popup && ["stop", "reset"].includes(message.type) && message.id;
+  const stop = popup && message.type === "stop" && message.id;
   const logout = !popup && message.type === "logout" && sender.frameId === 0;
   if (stop) stopping.add(stop);
   if (logout) logoutPending++;
@@ -305,9 +278,14 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 
 chrome.tabs.onReplaced.addListener((added, removed) => enqueue(async () => {
   const previous = (await storage.get(String(removed)))[removed];
-  if (previous) {
-    await fail(added, "タブが置き換わったため、手動操作にしています。");
-    await storage.remove(String(removed));
+  if (isMonitoring(previous) || previous?.seat) {
+    await fail(added, "タブが置き換わったため、自動操作を停止しました。");
   }
+  await storage.remove(String(removed));
 }));
 chrome.tabs.onRemoved.addListener(tabId => enqueue(() => storage.remove(String(tabId))));
+
+// 旧バージョンが端末に残した識別子を更新時に削除する。
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "update") return chrome.storage.local.remove("manualGuard");
+});

@@ -15,8 +15,12 @@
 
   function nextRefreshAt(now) {
     // 読み込み時間によるずれが積み重ならないよう、毎回端末の時計に合わせる。
-    const target = now - (now % 60_000) + REFRESH_SECOND * 1_000;
-    return target > now ? target : target + 60_000;
+    const minute = now - (now % 60_000);
+    for (const second of REFRESH_SECONDS) {
+      const target = minute + second * 1_000;
+      if (target > now) return target;
+    }
+    return minute + 60_000 + REFRESH_SECONDS[0] * 1_000;
   }
 
   function start(state, reloadFirst = false) {
@@ -76,9 +80,9 @@
         return interrupt(state, "監視の継続を確認できませんでした。");
       }
       if (deadline) {
-        // 読み込みやお知らせの確認中に更新対象の秒が過ぎたら、次の分まで待つ。
+        // 初回確認中に過ぎた時刻は飛ばし、予定の秒内に確認が終わればすぐ更新する。
         const now = Date.now();
-        const next = now >= deadline + 1_000 ? nextRefreshAt(now) : deadline;
+        const next = Math.max(deadline, nextRefreshAt(now - 1_000));
         timer = setTimeout(() => inspect(state), Math.max(0, next - now));
       } else {
         location.reload();
@@ -200,7 +204,7 @@
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await extensionContext.send({ type: "ready", reload, navigate }).catch(() => null);
       if (current !== generation) return;
-      if (typeof result?.manual === "boolean") {
+      if (result?.ok) {
         allowSeat = false;
         initialized = true;
         if (result.pageAlert) ticketAlert.show(result.pageAlert);
@@ -212,13 +216,6 @@
     cancel();
   }
 
-  // 手動操作モードの変更で、進行中の席数選択と古い通知を終了する。
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.manualGuard) {
-      seatAmount.cancel();
-      ticketAlert.hide();
-    }
-  });
   window.addEventListener("pagehide", () => {
     ticketAlert.hide();
     generation++;

@@ -71,12 +71,6 @@ button.stop {
   overflow-wrap: anywhere;
 }
 
-#reset {
-  background: white;
-  border-color: #80988b;
-  color: #204537;
-}
-
 #note {
   margin-top: 12px;
   color: #4c615a;
