@@ -86,7 +86,7 @@ async function startMonitor() {
     found: () => send({ type: "found", token }, page),
     dismiss: id => send({ type: "dismissAlert", id }, seats),
     status: () => send({ type: "status", tabId: tab.id }, popup),
-    report: (type, sender = seats) => send({ type, token, navigate: true }, sender)
+    report: (type, sender = seats, reason) => send({ type, token, navigate: true, reason }, sender)
   };
 }
 
@@ -130,6 +130,74 @@ test("ページ上部の通知は同じタブの遷移先で復元し、閉じ�
   assert.equal(result.id, pageAlerts[2].id);
   assert.equal(sounds.length, 3);
   assert.equal(pageAlerts.length, 3);
+});
+
+test("「1席」の中止理由を通知し、受付や確認待ちの表示を置き換える。古い画面の報告は無視する", async () => {
+  const { found, report, status, tab, notices, pageAlerts, sounds } = await startMonitor();
+  await found();
+  await report("ready");
+  await report("seatReminder");
+  const reason = "「1席」の席数または送信先が一致しません。";
+  await report("amountCancel", { tab, url: tab.url, frameId: 0, documentId: "old" }, reason);
+  assert.equal(notices.length, 2);
+  await report("amountCancel", undefined, reason);
+  await report("amountCancel", undefined, reason);
+  const result = await status();
+  assert.equal(result.protected, true);
+  assert.equal(result.state.phase, "amountFailed");
+  assert.equal(result.state.seat, null);
+  assert.equal(result.state.message, reason);
+  assert.equal((await report("ready")).pageAlert.message, reason);
+  assert.equal(pageAlerts.at(-1).message, reason);
+  assert.match(notices.at(-1).title, /「1席」を選択できません/);
+  assert.equal(notices.at(-1).message, reason);
+  assert.equal(notices.length, 3);
+  assert.equal(sounds.length, 3);
+});
+
+test("「1席」の最終確認で失敗した場合は理由を一度だけ通知し、クリックを再送しない", async () => {
+  const { chrome, found, report, notices, status } = await startMonitor();
+  await found();
+  await report("ready");
+  const send = chrome.tabs.sendMessage;
+  let attempts = 0;
+  chrome.tabs.sendMessage = async (tabId, message, options) => {
+    if (message.type !== "clickAmount") return send(tabId, message, options);
+    attempts++;
+    return { error: "「1席」に別の要素が重なっています。" };
+  };
+  await report("amountReady");
+  await report("amountReady");
+  assert.equal(attempts, 1);
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].message, /重なって/);
+  assert.equal((await status()).state.phase, "amountFailed");
+});
+
+test("席数の待機期限をワーカーが先に検出しても通知が欠落・重複しない", async () => {
+  const { context, found, report, status, notices, commands } = await startMonitor();
+  await found();
+  await report("ready");
+  const { state } = await status();
+  context.Date = { now: () => state.seat.expiresAt };
+  assert.equal((await status()).state.phase, "amountFailed");
+  await report("amountCancel", undefined, "時間切れ");
+  await report("amountReady");
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].message, /待機時間/);
+  assert.ok(!commands.includes("clickAmount"));
+});
+
+test("席数選択画面の待機を開始できない場合も、受付通知に続いて理由を知らせる", async () => {
+  const { chrome, found, report, status, notices } = await startMonitor();
+  await found();
+  const send = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (tabId, message, options) => message.type === "openSeat"
+    ? { clicked: true, waiting: false, name: "指定席A" } : send(tabId, message, options);
+  await report("ready");
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].message, /指定席A.*席数選択画面/);
+  assert.equal((await status()).state.seat, null);
 });
 
 test("済のバッジ更新が遅れても通知を開始し、再生依頼の結果まで待つ", async () => {

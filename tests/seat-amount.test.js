@@ -5,12 +5,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 // 実際の確認・席数選択処理に、同じ行のモーダルと手動で進められる時計を渡す。
-function seatPage() {
+function seatPage({ delayLink = false, delayModal = false } = {}) {
   let now = 0;
   let timer;
   const messages = [];
+  const reasons = [];
   const clicks = [];
-  const row = { isConnected: true };
+  const row = { isConnected: true, name: "指定席A" };
   const box = { contains: node => node === modal };
   const radio = { id: "modal_open_11", checked: true, parentElement: box, closest: () => row };
   const modal = { isConnected: true, closest: () => row };
@@ -28,7 +29,7 @@ function seatPage() {
     classList: { contains: name => name === "is_show" && (notice.show ?? notice.visible) }
   };
   // 添付の画面では同じ席種に1席と2席があり、注意事項が開いている間も両方存在する。
-  const links = ["1", "2"].map((value, index) => {
+  function seatLink(value, index) {
     const target = `ctl00$Main$SeatListItemRepeater$ctl11$SeatListItem$SeatAmountRepeater$ctl0${index}$SeatAmountLinkButton`;
     return {
       isConnected: true, textContent: value + "席", parentElement: {}, matches: () => false,
@@ -36,7 +37,8 @@ function seatPage() {
       getAttribute: () => `javascript:__doPostBack('${target}$LinkButton','')`,
       scrollIntoView() {}, click() { clicks.push(value + "席"); }
     };
-  });
+  }
+  const links = ["1", "2"].map(seatLink);
   const [link] = links;
   const panel = {};
   const document = { body: {}, addEventListener() {}, querySelector() { return null; } };
@@ -59,14 +61,15 @@ function seatPage() {
   const seat = { eventId: "202611130000009039", reception: "0920", token: "token", expiresAt: 120000 };
   const runtime = {
     id: "test",
-    async sendMessage({ type, token }) {
+    async sendMessage({ type, token, reason }) {
       messages.push(type);
+      if (reason) reasons.push(reason);
       if (type === "amountReady") return amount.click({ token, expiresAt: now + 3000 });
       return { ok: true };
     }
   };
   const context = vm.createContext({
-    document, jraPage, chrome: { runtime }, seatSelection: { eligibleName: () => "指定席A" },
+    document, jraPage, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
     location: { href: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${seat.eventId}` },
     MutationObserver: class { observe() {} },
     Date: { now: () => now },
@@ -76,15 +79,144 @@ function seatPage() {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
   }
   const amount = vm.runInContext("seatAmount", context);
+  const initialModal = controls.get(box);
+  if (delayModal) controls.delete(box);
+  if (delayLink) links.shift();
   assert.ok(amount.begin({ row, name: "指定席A", radio, button: { control: radio } }, seat));
+  function redraw(index = 0) {
+    const replacement = seatLink("1", index);
+    controls.set(replacement.parentElement, {
+      ':scope > input[type="hidden"][name$="$HdnAmount"]': replacement.hiddenAmount
+    });
+    if (links.includes(link)) links.splice(links.indexOf(link), 1);
+    link.isConnected = false;
+    links.push(replacement);
+    return replacement;
+  }
   async function tick(time) {
     now = time;
     const callback = timer;
     timer = null;
     await callback?.();
   }
-  return { tick, runtime, input, caption, button, notice, amount, clicks, messages, link, links, radio };
+  return {
+    tick, runtime, input, caption, button, notice, amount, clicks, messages, reasons, link, links, radio, row,
+    redraw, showModal() { controls.set(box, initialModal); },
+    removeNotice() {
+      notice.visible = false;
+      notice.isConnected = false;
+      delete controls.get(modal)[':scope > [x-data="confirmPopup"] > .page_popup'];
+    }
+  };
 }
+
+test("席数画面や「1席」が遅れて表示されても、同じ席種のボタンを一度だけ押す", async () => {
+  for (const delayModal of [false, true]) {
+    const page = seatPage({ delayLink: true, delayModal });
+    page.notice.visible = false;
+    await page.tick(250);
+    page.showModal();
+    await page.tick(1500);
+    assert.deepEqual(page.messages, []);
+    page.redraw();
+    await page.tick(1750);
+    await page.tick(2000);
+    assert.deepEqual(page.clicks, ["1席"]);
+    assert.deepEqual(page.messages, ["amountReady"]);
+  }
+});
+
+test("注意事項を閉じた後、再描画中に一度消えた「1席」を再取得する", async () => {
+  const page = seatPage();
+  await page.tick(250);
+  await page.tick(500);
+  page.removeNotice();
+  page.link.isConnected = false;
+  page.links.shift();
+  await page.tick(750);
+  assert.deepEqual(page.clicks, ["確認", "次へ"]);
+  page.link.click = () => assert.fail("古いボタンを押しました");
+  page.redraw();
+  await page.tick(1000);
+  assert.deepEqual(page.clicks, ["確認", "次へ", "1席"]);
+  assert.deepEqual(page.messages, ["seatNotice", "seatNotice", "amountReady"]);
+});
+
+test("再描画されたリンクに送信先と席数がそろうまでクリック許可を使わない", async () => {
+  const page = seatPage();
+  page.notice.visible = false;
+  const replacement = page.redraw();
+  const getAttribute = replacement.getAttribute;
+  replacement.getAttribute = () => null;
+  await page.tick(250);
+  replacement.getAttribute = getAttribute;
+  replacement.hiddenAmount.disabled = true;
+  await page.tick(500);
+  assert.deepEqual(page.messages, []);
+  replacement.hiddenAmount.disabled = false;
+  await page.tick(750);
+  assert.deepEqual(page.clicks, ["1席"]);
+  assert.deepEqual(page.messages, ["amountReady"]);
+});
+
+test("遅れて表示された「1席」も最初の送信先を保持し、別の有効な送信先に切り替えない", async () => {
+  const page = seatPage({ delayLink: true });
+  page.notice.visible = false;
+  page.redraw().covered = true;
+  await page.tick(250);
+  page.links.pop();
+  page.redraw(3);
+  await page.tick(500);
+  assert.deepEqual(page.messages, ["amountCancel"]);
+  assert.match(page.reasons[0], /送信先/);
+  assert.deepEqual(page.clicks, []);
+});
+
+test("クリック許可の応答中に再描画されたときも、同じ送信先だけを一度押す", async () => {
+  for (const index of [0, 3]) {
+    const page = seatPage();
+    page.notice.visible = false;
+    const send = page.runtime.sendMessage;
+    page.runtime.sendMessage = message => {
+      if (message.type === "amountReady") page.redraw(index);
+      return send(message);
+    };
+    await page.tick(250);
+    await page.tick(500);
+    assert.deepEqual(page.clicks, index === 0 ? ["1席"] : []);
+    assert.deepEqual(page.messages, ["amountReady"]);
+  }
+});
+
+test("再描画後に席種、席数、送信先が変わった場合や候補が複数ある場合は理由を伝えて中止する", async () => {
+  for (const [change, reason] of [
+    [page => { page.row.name = "指定席B"; }, /席種/],
+    [page => { page.redraw().hiddenAmount.value = "2"; }, /席数/],
+    [page => page.redraw(3), /送信先/],
+    [page => { page.links[1].textContent = "1席"; }, /複数/]
+  ]) {
+    const page = seatPage();
+    page.notice.visible = false;
+    change(page);
+    await page.tick(250);
+    await page.tick(500);
+    assert.deepEqual(page.messages, ["amountCancel"]);
+    assert.match(page.reasons[0], reason);
+    assert.deepEqual(page.clicks, []);
+  }
+});
+
+test("「1席」が出ないまま期限を迎えた場合は一度だけ報告し、その後も押さない", async () => {
+  const page = seatPage({ delayLink: true });
+  page.notice.visible = false;
+  await page.tick(119999);
+  await page.tick(120000);
+  page.redraw();
+  await page.tick(120250);
+  assert.deepEqual(page.messages, ["amountCancel"]);
+  assert.match(page.reasons[0], /時間切れ/);
+  assert.deepEqual(page.clicks, []);
+});
 
 test("注意事項を1回チェックし、次へ進むボタンの有効化とポップアップが閉じるのを待って1席を選ぶ", async () => {
   const { tick, button, notice, clicks, messages } = seatPage();

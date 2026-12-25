@@ -145,3 +145,16 @@ test("イベント詳細以外では監視を始めずに手動操作モード�
   assert.equal(await ui.guard(), undefined);
   assert.deepEqual(ui.commands, []);
 });
+
+test("席数選択に失敗したら、ポップアップに理由を残して手動操作を保護する", async () => {
+  const state = { id: "failed", phase: "amountFailed", message: "「1席」の送信先が変わりました。" };
+  const ui = await openPopup({
+    states: { 1: state }, manualGuard: state.id,
+    url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
+  });
+  assert.equal(ui.status.className, "warning");
+  assert.match(ui.status.textContent, /「1席」を選択できません/);
+  assert.equal(ui.message.textContent, state.message);
+  assert.equal(await ui.guard(), state.id);
+  assert.deepEqual(ui.commands, []);
+});

@@ -1,6 +1,7 @@
 // 自動で開いた行とモーダルを保持し、別の行や開き直した画面には引き継がない。
 const seatAmount = (() => {
   const { only, normalize, label, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
+  const modalSelector = ":scope > .entry_modal > .modal_wrap > .modal_content";
   const noticeSelector = ':scope > [x-data="confirmPopup"] > .page_popup';
   let pending;
   let timer;
@@ -10,50 +11,75 @@ const seatAmount = (() => {
     pending = null;
   }
 
-  function stop() {
+  function stop(reason) {
     if (!pending) return;
     const { token } = pending.seat;
     cancel();
-    extensionContext.send({ type: "amountCancel", token }).catch(() => {});
+    extensionContext.send({ type: "amountCancel", token, reason }).catch(() => {});
   }
 
-  function sameModal({ seat, row, radio, radioId, button, modal, name }) {
-    return Date.now() < seat.expiresAt && isSeatDestination(seat, location.href) &&
-      row.isConnected && radio.id === radioId && radio.checked && radio.closest("li") === row &&
+  function sameSeat({ row, radio, radioId, button, name }) {
+    return row.isConnected && radio.id === radioId && radio.checked && radio.closest("li") === row &&
       button.control === radio && only(document, "input.modal_open:checked") === radio &&
-      modal.isConnected && modal.closest("li") === row && radio.parentElement.contains(modal) &&
       seatSelection.eligibleName(row) === name;
   }
 
-  function oneSeatLink(modal) {
+  function oneSeatLinks(modal) {
     const panel = only(modal, ":scope > .seat_select_modal");
     const heading = panel && only(panel, ":scope > h3");
-    if (!heading || normalize(heading.textContent) !== "おまかせ席選択") return null;
+    if (!heading || normalize(heading.textContent) !== "おまかせ席選択") return [];
     const list = only(panel, ".seat_select > ul.seat_select_li");
-    if (!list) return null;
-    const links = [...list.querySelectorAll(":scope > li > a")].filter(link => normalize(link.textContent) === "1席");
-    return links.length === 1 ? links[0] : null;
+    if (!list) return [];
+    return [...list.querySelectorAll(":scope > li > a")].filter(link => normalize(link.textContent) === "1席");
   }
 
-  function sameLink(target) {
-    const { modal, radio, link } = target;
-    if (oneSeatLink(modal) !== link || link.getAttribute("href") !== target.href ||
-        link.matches("[onclick], [download], [target], [ping]") || document.querySelector("base[target]")) return false;
+  function resolveLink(target) {
+    const links = oneSeatLinks(target.modal);
+    if (links.length > 1) return { error: "「1席」が複数あり、選択先を特定できません。" };
+    const [link] = links;
+    if (!link?.isConnected) return {};
+    const href = link.getAttribute("href");
+    if (link.matches("[onclick], [download], [target], [ping]") || document.querySelector("base[target]")) {
+      return { error: "「1席」のリンクに想定外の動作が指定されています。" };
+    }
+    // 再描画時も最初の送信先を保持し、リンクと席数の両方がそろうまで待つ。
+    if (!href) return {};
+    target.href ??= href;
+    if (href !== target.href) return { error: "「1席」の送信先が変わりました。" };
     const amount = only(link.parentElement, ':scope > input[type="hidden"][name$="$HdnAmount"]');
-    return !!amount && !amount.disabled && isOneSeatLink({
-      text: label(link), value: amount.value, radioId: radio.id,
-      name: amount.name, href: link.getAttribute("href")
-    });
+    if (!amount || amount.disabled) return {};
+    if (!isOneSeatLink({
+      text: normalize(link.textContent), value: amount.value, radioId: target.radioId, name: amount.name, href
+    })) return { error: "「1席」の席数または送信先が一致しません。" };
+    return { link };
   }
 
   function amountState(target) {
-    const { modal, notice, link } = target;
-    if (!link.isConnected || !sameModal(target) || only(modal, noticeSelector) !== notice) return "stop";
+    const { seat, row, radio } = target;
+    if (Date.now() >= seat.expiresAt) return { error: "「1席」の選択が時間切れになりました。" };
+    if (!isSeatDestination(seat, location.href) || !sameSeat(target)) {
+      return { error: "選択した席種または空席状況が変わりました。" };
+    }
+    const modal = only(radio.parentElement, modalSelector);
+    target.modal ??= modal;
+    if (!target.modal) return { status: "wait" };
+    if (target.modal !== modal || !modal.isConnected || modal.closest("li") !== row) {
+      return { error: "席数選択画面が閉じられたか、別の画面に変わりました。" };
+    }
+    const notice = only(modal, noticeSelector);
+    target.notice ??= notice;
+    if (target.notice !== notice && (notice || target.notice?.isConnected)) {
+      return { error: "席の注意事項が別の内容に切り替わりました。" };
+    }
+    const { link, error } = resolveLink(target);
+    if (error) return { error };
     // 「1席」は注意事項の背後にもある。is_show が外れた後も閉じる演出が終わるまで待つ。
-    if (notice?.classList.contains("is_show")) return "notice";
-    if (visible(notice) || !visible(modal) || !visible(link)) return "wait";
-    if (!sameLink(target) || blocked() || loggedIn(label(document.body)) === false) return "stop";
-    return disabled(link) ? "wait" : "ready";
+    if (notice?.classList.contains("is_show")) return { status: "notice", link };
+    if (!link || visible(notice) || !visible(modal) || !visible(link)) return { status: "wait" };
+    if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
+    if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
+    if (loggedIn(label(document.body)) === false) return { error: "ログイン状態を確認できません。" };
+    return disabled(link) ? { status: "wait" } : { status: "ready", link };
   }
 
   // 自動確認と手動チェックのどちらでも、最初に特定した確認欄とボタンだけを扱う。
@@ -63,20 +89,22 @@ const seatAmount = (() => {
     return controls.input === target.controls.input && controls.button === target.controls.button;
   }
 
-  async function confirmNotice(target) {
+  async function confirmNotice(target, link) {
     const { notice, seat } = target;
     target.noticeSince ??= Date.now();
     if (!target.reminded && Date.now() - target.noticeSince >= SEAT_NOTICE_REMINDER_MS) {
       target.reminded = true;
       extensionContext.send({ type: "seatReminder", token: seat.token }).catch(() => {});
     }
-    if (target.manual || !sameLink(target)) return;
+    if (target.manual || !link) return;
     const expected = seatNotice(notice);
     if (!expected?.action || !sameControls(target, expected)) return;
     const until = Date.now() + CLICK_TIMEOUT_MS;
     const result = await extensionContext.send({ type: "seatNotice", token: seat.token });
-    if (pending !== target || target.manual || !result?.ok || Date.now() >= until ||
-        amountState(target) !== "notice" || !sameLink(target)) return;
+    if (pending !== target || target.manual || !result?.ok || Date.now() >= until) return;
+    const current = amountState(target);
+    if (current.error) return stop(current.error);
+    if (current.status !== "notice" || !current.link) return;
     advanceNotice(seatNotice(notice), expected);
   }
 
@@ -85,16 +113,16 @@ const seatAmount = (() => {
     if (!target) return;
     if (!extensionContext.active()) return cancel();
     try {
-      target.notice ??= only(target.modal, noticeSelector);
-      const state = amountState(target);
-      if (state === "stop") return stop();
-      if (state === "notice" && visible(target.notice)) {
-        await confirmNotice(target);
+      const { status, link, error } = amountState(target);
+      if (error) return stop(error);
+      if (status === "notice" && visible(target.notice)) {
+        await confirmNotice(target, link);
         if (!extensionContext.active()) return cancel();
-      } else if (state === "ready") {
+      } else if (status === "ready") {
         // 許可は一度しか使えない。リンクが押せる位置に出てから依頼する。
-        target.link.scrollIntoView({ block: "center", behavior: "instant" });
-        if (hitTest(target.link)) {
+        link.scrollIntoView({ block: "center", behavior: "instant" });
+        if (hitTest(link)) {
+          target.requested = true;
           await extensionContext.send({ type: "amountReady", token: target.seat.token });
           if (pending === target) cancel();
           return;
@@ -102,17 +130,18 @@ const seatAmount = (() => {
       }
       if (pending === target) timer = setTimeout(check, 250);
     } catch {
-      if (pending === target) stop();
+      if (pending === target) stop("席数選択画面の確認中にエラーが発生しました。");
     }
   }
 
   function begin(opened, seat) {
     const { radio } = opened;
-    const modal = only(radio.parentElement, ":scope > .entry_modal > .modal_wrap > .modal_content");
-    const link = modal && oneSeatLink(modal);
-    if (!link || !radio.checked) return false;
-    const notice = only(modal, noticeSelector);
-    pending = { ...opened, seat, modal, link, notice, radioId: radio.id, href: link.getAttribute("href") };
+    if (pending || !radio.checked) return false;
+    const modal = only(radio.parentElement, modalSelector);
+    const notice = modal && only(modal, noticeSelector);
+    const links = modal ? oneSeatLinks(modal) : [];
+    const href = links.length === 1 ? links[0].getAttribute("href") || null : null;
+    pending = { ...opened, seat, modal, notice, radioId: radio.id, href };
     timer = setTimeout(check, 250);
     return true;
   }
@@ -120,10 +149,14 @@ const seatAmount = (() => {
   function click({ token, expiresAt }) {
     const target = pending;
     const error = { error: "「1席」を安全に確認できなかったためクリックしませんでした。" };
-    if (!target || target.seat.token !== token) return error;
+    if (!target?.requested || target.seat.token !== token) return error;
     cancel();
-    if (amountState(target) !== "ready" || !hitTest(target.link) || !(Date.now() < expiresAt)) return error;
-    target.link.click();
+    const current = amountState(target);
+    if (current.error) return { error: current.error };
+    if (current.status !== "ready") return { error: "クリック直前に「1席」が選択できなくなりました。" };
+    if (!hitTest(current.link)) return { error: "「1席」に別の要素が重なっています。" };
+    if (!(Date.now() < expiresAt)) return { error: "「1席」のクリック許可が期限切れになりました。" };
+    current.link.click();
     return { clicked: true };
   }
 

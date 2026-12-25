@@ -40,8 +40,9 @@ async function render() {
 
   const targetId = canStop ? pendingSeat?.eventId ?? state.eventId : eventId;
   target.textContent = targetId ? `対象イベント ${targetId}` : "";
-  statusLabel.className = pendingSeat?.reminded || ["error", "unknown"].includes(state?.phase) ? "warning" : "";
+  statusLabel.className = pendingSeat?.reminded || ["error", "unknown", "amountFailed"].includes(state?.phase) ? "warning" : "";
   statusLabel.textContent = pendingSeat?.reminded ? "注意事項の確認待ち" : pendingAmount ? "「1席」の表示待ち" :
+    state?.phase === "amountFailed" ? "「1席」を選択できませんでした" :
     state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
     running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
     state?.phase === "unknown" ? "クリック結果不明・監視終了" : guarded ? "手動操作中" : "停止中";

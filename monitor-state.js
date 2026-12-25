@@ -45,7 +45,7 @@ async function saveAndNotify(tabId, state, step) {
   const titles = {
     entry: "残席監視を終了しました",
     reminder: "座席選択の注意事項を確認してください",
-    amount: "席数選択の結果"
+    amount: state.phase === "amountFailed" ? "「1席」を選択できませんでした" : "席数選択の結果"
   };
   const id = `${state.id}-${step}`;
   if (step === "entry" && state.phase === "done") {
@@ -77,15 +77,22 @@ async function finish(tabId, id, phase, message, seat) {
   await saveAndNotify(tabId, state, "entry");
 }
 
-function cancelSeat(tabId, state) {
-  if (state.seat?.step === "amount") {
+function cancelSeat(tabId, state, reason) {
+  const selectingAmount = state.seat?.step === "amount";
+  if (selectingAmount) {
     // 確認を中止した後のページに「次へ進む」の案内を持ち越さない。
     const reminderId = state.seat.reminded && state.pageAlert?.id;
     if (reminderId) state.pageAlert = null;
     chrome.tabs.sendMessage(tabId, { type: "cancelAmount", reminderId }, { documentId: state.seat.documentId }).catch(() => {});
-    return save(tabId, { ...state, seat: null, message: "注意事項の確認と席数選択の自動操作を中止しました。以降は手動で操作してください。" });
   }
-  return save(tabId, { ...state, seat: null, message: state.message + " おまかせ席選択を中止しました。" });
+  // 自動選択の失敗時だけ理由を通知する。利用者が中止したときは通知しない。
+  if (reason) {
+    return saveAndNotify(tabId, { ...state, seat: null, phase: "amountFailed", message: reason }, "amount");
+  }
+  const message = selectingAmount
+    ? "注意事項の確認と席数選択の自動操作を中止しました。以降は手動で操作してください。"
+    : state.message + " おまかせ席選択を中止しました。";
+  return save(tabId, { ...state, seat: null, message });
 }
 
 // ワーカーが処理途中で終了しても、次のメッセージで状態を照合する。
@@ -97,7 +104,10 @@ async function snapshot() {
   for (const [key, state] of Object.entries(states)) {
     const tabId = Number(key);
     if (state.seat && state.seat.expiresAt <= Date.now()) {
-      await cancelSeat(tabId, state);
+      const reason = state.seat.step === "amount"
+        ? "待機時間内に「1席」を選択できる状態になりませんでした。"
+        : "待機時間内に座席一覧を確認できませんでした。";
+      await cancelSeat(tabId, state, reason);
     } else if (!isMonitoring(state)) {
       continue;
     } else if (manualGuard === state.id) {

@@ -122,9 +122,10 @@ async function openSeatOnce(tabId, state, sender, navigate) {
   const consumed = { ...state, seat: null };
   await save(tabId, consumed);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (interrupted(state.id) || !canOpenSeat(seat, sender, navigate, Date.now()) ||
+  if (interrupted(state.id)) return cancelSeat(tabId, state);
+  if (!canOpenSeat(seat, sender, navigate, Date.now()) ||
       tab?.url !== sender.url || tab.pendingUrl || tab.discarded) {
-    return cancelSeat(tabId, state);
+    return cancelSeat(tabId, state, "受付に対応する座席一覧への移動を確認できませんでした。");
   }
   const amount = {
     step: "amount", eventId: seat.eventId, reception: seat.reception, documentId: sender.documentId,
@@ -140,9 +141,9 @@ async function openSeatOnce(tabId, state, sender, navigate) {
     return save(tabId, { ...next, message: state.message + ` 「${result.name}」を開きました。注意事項を自動で確認し、「1席」を待ちます。` });
   }
   const outcome = result?.clicked
-    ? `「${result.name}」に「1席」が見つからないため、席数を選択せず終了しました。`
+    ? `「${result.name}」の席数選択画面が開いたことを確認できませんでした。`
     : result?.error || "おまかせ席選択の結果を確認できません。再試行しません。";
-  await save(tabId, { ...consumed, message: state.message + " " + outcome });
+  return cancelSeat(tabId, state, outcome);
 }
 
 async function canContinueSeat(tabId, state, sender) {
@@ -157,12 +158,14 @@ async function selectAmountOnce(tabId, state, sender) {
   // 遷移で応答が失われても再度送信しない。確認操作の保護は維持する。
   const consumed = { ...state, seat: null, phase: "unknown", message: unknown };
   await save(tabId, consumed);
-  if (!await canContinueSeat(tabId, state, sender)) return cancelSeat(tabId, state);
+  if (!await canContinueSeat(tabId, state, sender)) {
+    return cancelSeat(tabId, state, interrupted(state.id) ? undefined : "座席一覧から移動したか、選択期限が切れました。");
+  }
   const result = await sendToTab(tabId, {
     type: "clickAmount", token: seat.token,
     expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)
   }, sender.documentId);
-  if (result?.error) return cancelSeat(tabId, state);
+  if (result?.error) return cancelSeat(tabId, state, result.error);
   const final = {
     ...consumed, phase: "amountClicked",
     message: `「${seat.name}」の「1席」をクリックしました。以降は手動で操作してください。`
@@ -195,7 +198,7 @@ async function handle(message, sender, popup) {
       if (message.type === "ready" && seat.step === "open") {
         await openSeatOnce(tabId, state, sender, message.navigate);
       } else if (message.type === "ready" && seat.documentId !== sender.documentId) {
-        await cancelSeat(tabId, state);
+        await cancelSeat(tabId, state, "座席一覧が再読み込みされたか、別の画面に移動しました。");
       } else if (canSelectAmount(seat, sender, message.token, Date.now())) {
         if (message.type === "seatNotice") {
           return { ok: await canContinueSeat(tabId, state, sender) };
@@ -206,7 +209,7 @@ async function handle(message, sender, popup) {
             message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
           }, "reminder");
         }
-        if (message.type === "amountCancel") await cancelSeat(tabId, state);
+        if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
         if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
       }
     }
@@ -293,7 +296,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   enqueue(async () => {
     const state = (await storage.get(String(tabId)))[tabId];
     if (state?.seat && (change.discarded || !isSeatDestination(state.seat, tab.url))) {
-      return cancelSeat(tabId, state);
+      return cancelSeat(tabId, state, "座席一覧から移動したか、タブが破棄されました。");
     }
     if (!isMonitoring(state)) return;
     if (change.discarded || eventIdFromUrl(tab.url) !== state.eventId) {
