@@ -1,4 +1,4 @@
-importScripts("settings.js", "policy.js", "notifications.js", "monitor-state.js");
+importScripts("settings.js", "policy.js", "notifications.js", "monitor-state.js", "seat-submit.js");
 
 // 状態変更は直列化し、停止とログアウトはキュー待ちの間も最終判定で参照する。
 let queue = Promise.resolve();
@@ -15,11 +15,11 @@ function enqueue(task) {
   return result;
 }
 
-async function sendToTab(tabId, message, documentId) {
+async function withClickTimeout(run) {
   let timer;
   try {
     return await Promise.race([
-      chrome.tabs.sendMessage(tabId, message, documentId ? { documentId } : {}),
+      run(),
       new Promise(resolve => { timer = setTimeout(() => resolve(null), CLICK_TIMEOUT_MS); })
     ]);
   } catch {
@@ -27,6 +27,10 @@ async function sendToTab(tabId, message, documentId) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function sendToTab(tabId, message, documentId) {
+  return withClickTimeout(() => chrome.tabs.sendMessage(tabId, message, documentId ? { documentId } : {}));
 }
 
 async function control({ type, tabId, id, eventId }, states) {
@@ -134,24 +138,27 @@ async function canContinueSeat(tabId, state, sender) {
     Date.now() < state.seat.expiresAt;
 }
 
-async function selectAmountOnce(tabId, state, sender) {
+async function selectAmountOnce(tabId, state, sender, requestId) {
   const seat = state.seat;
-  const unknown = "「1席」のクリック結果を確認できません。再試行せず、画面を確認してください。";
+  const unknown = "「1席」の送信開始を確認できませんでした。自動で再送しません。サイトの表示をご確認ください。";
   // 遷移で応答が失われても再度送信しない。
   const consumed = { ...state, seat: null, phase: "unknown", message: unknown };
   await save(tabId, consumed);
   if (!await canContinueSeat(tabId, state, sender)) {
     return cancelSeat(tabId, state, interrupted(state.id) ? undefined : "座席一覧から移動したか、選択期限が切れました。");
   }
-  const result = await sendToTab(tabId, {
-    type: "clickAmount", token: seat.token,
-    expiresAt: Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)
-  }, sender.documentId);
+  const results = await withClickTimeout(() => chrome.scripting.executeScript({
+    target: { tabId, documentIds: [seat.documentId] },
+    world: "MAIN",
+    func: submitOneSeat,
+    args: [requestId, Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)]
+  }));
+  const result = results?.[0]?.result;
   if (result?.error) return cancelSeat(tabId, state, result.error);
-  if (!result?.clicked) return;
+  if (!["request", "progress"].includes(result?.started)) return;
   await save(tabId, {
     ...consumed, phase: "amountClicked",
-    message: `「${seat.name}」の「1席」をクリックしました。申込・購入は手動で進めてください。`
+    message: `「${seat.name}」の「1席」をクリックし、サイトの処理開始を確認しました。申込・購入は手動で進めてください。`
   });
 }
 
@@ -206,7 +213,7 @@ async function handle(message, sender, popup) {
       });
     }
     if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
-    if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender);
+    if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender, message.requestId);
     return;
   }
 

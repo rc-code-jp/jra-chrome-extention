@@ -187,8 +187,6 @@
         openSeat(message, respond, generation);
         return true;
       }
-      case "clickAmount":
-        return respond(seatAmount.click(message));
       case "cancelAmount":
         seatAmount.cancel();
         return respond({ ok: true });

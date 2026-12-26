@@ -8,3 +8,5 @@ const SEAT_TRANSITION_TIMEOUT_MS = 30_000;
 // 自動で開いた同じモーダルの「1席」を待ち、注意事項が閉じないときはポップアップの状態を更新する。
 const SEAT_AMOUNT_TIMEOUT_MS = 120_000;
 const SEAT_NOTICE_WAIT_MS = 10_000;
+// 閉じる演出が終わってから席数を選ぶまでの待ち時間。
+const SEAT_NOTICE_SETTLE_MS = 500;

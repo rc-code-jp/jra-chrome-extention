@@ -168,3 +168,17 @@ test("「1席」の表示・隠し項目・送信先・席種がすべて一致�
     assert.equal(isOneSeatLink({ ...link, ...change }), false, JSON.stringify(change));
   }
 });
+
+test("席種IDの桁数・席数の位置・送信先の表記が違っても、同じ1席の単一の送信だけを許可する", () => {
+  for (const [radio, row, index] of [["0", "00", "00"], ["07", "7", "03"], ["19", "19", "00"], ["127", "127", "10"]]) {
+    const base = `ctl00$Main$SeatListItemRepeater$ctl${row}$SeatListItem$SeatAmountRepeater$ctl${index}$SeatAmountLinkButton`;
+    const target = base + "$LinkButton";
+    const link = { text: "1席", value: "1", radioId: "modal_open_" + radio, name: base + "$HdnAmount" };
+    const accepts = href => isOneSeatLink({ ...link, href });
+    assert.ok(accepts(`javascript:__doPostBack('${target}','')`));
+    assert.ok(accepts(`javascript: __doPostBack( "${target}", '' );`));
+    assert.ok(!accepts(`javascript:__doPostBack('${target}','1')`));
+    assert.ok(!accepts(`javascript:__doPostBack('${target}',''); other()`));
+    assert.ok(!accepts(`javascript:__doPostBack('${target.replace("SeatAmountRepeater", "OtherRepeater")}','')`));
+  }
+});

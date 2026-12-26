@@ -69,7 +69,18 @@ async function startMonitor() {
       token = message.amount.token;
       return { clicked: true, waiting: true, name: "指定席A" };
     }
-    if (message.type === "clickAmount") return { clicked: true };
+  };
+  chrome.scripting = {
+    async executeScript({ target, world, func, args }) {
+      assert.equal(target.tabId, 1);
+      assert.deepEqual([...target.documentIds], [seats.documentId]);
+      assert.equal(world, "MAIN");
+      assert.equal(func.name, "submitOneSeat");
+      assert.equal(args[0], "one-time-request");
+      assert.ok(args[1] > Date.now());
+      commands.push("clickAmount");
+      return [{ result: { started: "request" } }];
+    }
   };
   const send = (message, sender) => new Promise(resolve => receive(message, sender, resolve));
   const result = await send({ type: "start", tabId: tab.id, eventId }, popup);
@@ -87,7 +98,7 @@ async function startMonitor() {
     stop: () => send({ type: "stop", tabId: tab.id, id: watch.id }, popup),
     dismiss: id => send({ type: "dismissAlert", id }, seats),
     status: () => send({ type: "status", tabId: tab.id }, popup),
-    report: (type, sender = seats, reason) => send({ type, token, navigate: true, reason }, sender)
+    report: (type, sender = seats, reason) => send({ type, token, navigate: true, reason, requestId: "one-time-request" }, sender)
   };
 }
 
@@ -266,12 +277,10 @@ test("「1席」の最終確認で失敗した場合は追加通知せず、ク�
   const { chrome, found, report, notices, status } = await startMonitor();
   await found();
   await report("ready");
-  const send = chrome.tabs.sendMessage;
   let attempts = 0;
-  chrome.tabs.sendMessage = async (tabId, message, options) => {
-    if (message.type !== "clickAmount") return send(tabId, message, options);
+  chrome.scripting.executeScript = async () => {
     attempts++;
-    return { error: "「1席」に別の要素が重なっています。" };
+    return [{ result: { error: "「1席」に別の要素が重なっています。" } }];
   };
   await report("amountReady");
   await report("amountReady");
@@ -279,6 +288,29 @@ test("「1席」の最終確認で失敗した場合は追加通知せず、ク�
   assert.equal(notices.length, 1);
   assert.match((await status()).state.message, /重なって/);
   assert.equal((await status()).state.phase, "amountFailed");
+});
+
+test("「1席」はサイトの処理開始を確認した場合だけクリック済みとし、応答がなくても再送しない", async () => {
+  for (const [result, phase] of [
+    [{ started: "progress" }, "amountClicked"], [{ clicked: true }, "unknown"], [null, "unknown"], [undefined, "unknown"]
+  ]) {
+    const { chrome, found, report, status } = await startMonitor();
+    await found();
+    await report("ready");
+    let attempts = 0;
+    chrome.scripting.executeScript = async () => {
+      attempts++;
+      if (result === undefined) throw new Error("文書が移動しました");
+      return [{ result }];
+    };
+    await report("amountReady");
+    await report("amountReady");
+    const { state } = await status();
+    assert.equal(attempts, 1);
+    assert.equal(state.seat, null);
+    assert.equal(state.phase, phase);
+    assert.match(state.message, phase === "unknown" ? /再送しません/ : /処理開始を確認/);
+  }
 });
 
 test("席数の待機期限をワーカーが先に検出しても追加通知しない", async () => {

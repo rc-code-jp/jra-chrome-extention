@@ -63,17 +63,17 @@ function canSelectAmount(seat, sender, token, now) {
     isSeatDestination(seat, sender.url) && now < seat.expiresAt;
 }
 
-// グループ席の「1セット」も隠し項目の値が 1 になる。表示と送信先の両方を照合する。
+// 空白・引用符・末尾のセミコロンは許容する。空の引数を伴う単一の呼び出しに限定する。
+function seatPostBackTarget(href) {
+  return /^\s*javascript:\s*__doPostBack\s*\(\s*(['"])([A-Za-z0-9_$]+)\1\s*,\s*(['"])\3\s*\)\s*;?\s*$/.exec(href)?.[2];
+}
+
+// 席種と席数は別の繰り返し項目。席数の位置は固定せず、同じ行の隠し項目と照合する。
 function isOneSeatLink({ text, value, radioId, name, href }) {
   if (text !== "1席" || value !== "1") return false;
-  const row = /^modal_open_([0-9]+)$/.exec(radioId)?.[1];
-  if (!row || !name) return false;
-  const prefix = `ctl00$Main$SeatListItemRepeater$ctl${row.padStart(2, "0")}$SeatListItem$SeatAmountRepeater$`;
-  if (!name.startsWith(prefix) || !/^ctl[0-9]+\$SeatAmountLinkButton\$HdnAmount$/.test(name.slice(prefix.length))) {
-    return false;
-  }
-  const target = name.replace(/\$HdnAmount$/, "$LinkButton");
-  return href === `javascript:__doPostBack('${target}','')`;
+  const row = /^modal_open_0*(\d+)$/.exec(radioId)?.[1];
+  const amount = /^(ctl\d+\$Main\$SeatListItemRepeater\$ctl0*(\d+)\$SeatListItem\$SeatAmountRepeater\$ctl\d+\$SeatAmountLinkButton)\$HdnAmount$/.exec(name);
+  return !!amount && row === amount[2] && seatPostBackTarget(href) === amount[1] + "$LinkButton";
 }
 
 function isEligibleSeat(name, rowText, stock) {

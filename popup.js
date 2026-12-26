@@ -58,7 +58,7 @@ async function render() {
   toggle.disabled = busy || (!canStop && !canStart);
   toggle.dataset.action = canStop ? "stop" : "start";
   note.textContent = pendingSeat?.noticeWaiting
-    ? "待機中に注意事項が閉じると、「1席」を自動でクリックします。申込・購入は手動です。"
+    ? "注意事項が完全に閉じてから0.5秒待ち、「1席」を自動でクリックします。申込・購入は手動です。"
     : pendingSeat ? "確認モーダルは常に自動で閉じます。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
     : running || elsewhere ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"
     : !ready ? "確認モーダルは常に自動で閉じます。手動で開いた席では、ご自身で席数を選んでください。申込・購入は手動です。"

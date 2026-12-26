@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const crypto = require("node:crypto");
 
 // 実際の確認・席数選択処理に、同じ行のモーダルと手動で進められる時計を渡す。
-function seatPage({ delayLink = false, delayModal = false } = {}) {
+function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {}) {
   let now = 0;
   let timer;
   const messages = [];
@@ -13,7 +14,7 @@ function seatPage({ delayLink = false, delayModal = false } = {}) {
   const clicks = [];
   const row = { isConnected: true, name: "指定席A" };
   const box = { contains: node => node === modal };
-  const radio = { id: "modal_open_11", checked: true, parentElement: box, closest: () => row };
+  const radio = { id: "modal_open_" + rowIndex, checked: true, parentElement: box, closest: () => row };
   const modal = { isConnected: true, closest: () => row };
   const caption = { textContent: "注意事項を確認しました" };
   const input = {
@@ -30,19 +31,34 @@ function seatPage({ delayLink = false, delayModal = false } = {}) {
   };
   // 添付の画面では同じ席種に1席と2席があり、注意事項が開いている間も両方存在する。
   function seatLink(value, index) {
-    const target = `ctl00$Main$SeatListItemRepeater$ctl11$SeatListItem$SeatAmountRepeater$ctl0${index}$SeatAmountLinkButton`;
+    const target = `ctl00$Main$SeatListItemRepeater$ctl${String(rowIndex).padStart(2, "0")}$SeatListItem$SeatAmountRepeater$ctl0${index}$SeatAmountLinkButton`;
     return {
       isConnected: true, textContent: value + "席", parentElement: {}, matches: () => false,
       hiddenAmount: { value, name: target + "$HdnAmount" },
       getAttribute: () => `javascript:__doPostBack('${target}$LinkButton','')`,
-      scrollIntoView() {}, click() { clicks.push(value + "席"); }
+      dispatchEvent(event) { dispatch(event, this); },
+      scrollIntoView() {}, click() {
+        clicks.push(value + "席");
+        manager.handler?.(manager, {
+          get_request: () => ({ get_body: () => "__EVENTTARGET=" + encodeURIComponent(target + "$LinkButton") })
+        });
+      }
     };
   }
   const links = ["1", "2"].map(seatLink);
   const [link] = links;
   const panel = {};
+  const handlers = new Map();
+  function dispatch(event, target) {
+    const handler = handlers.get(event.type);
+    if (handler?.once) handlers.delete(event.type);
+    handler?.callback({ target, detail: event.detail });
+  }
   const document = {
-    body: {}, addEventListener() {}, querySelector() { return null; },
+    body: {}, querySelector() { return null; },
+    addEventListener(type, callback, options) { handlers.set(type, { callback, once: options?.once }); },
+    removeEventListener(type) { handlers.delete(type); },
+    dispatchEvent(event) { dispatch(event, this); },
     querySelectorAll: () => controls.has(box) && notice.isConnected !== false ? [input] : []
   };
   const controls = new Map([
@@ -62,18 +78,32 @@ function seatPage({ delayLink = false, delayModal = false } = {}) {
     blocked: except => notice.visible && !notice.contains(except), loggedIn: () => true
   };
   const seat = { eventId: "202611130000009039", reception: "0920", token: "token", expiresAt: 120000 };
+  const manager = {
+    add_beginRequest(handler) { this.handler = handler; },
+    remove_beginRequest() { this.handler = null; },
+    get_isInAsyncPostBack: () => false
+  };
+  const main = vm.createContext({
+    document, Event, URLSearchParams, Date: { now: () => now }, setTimeout, clearTimeout,
+    window: { __doPostBack() {}, Sys: { WebForms: { PageRequestManager: { getInstance: () => manager } } } }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "seat-submit.js"), "utf8"), main);
   const runtime = {
     id: "test",
-    async sendMessage({ type, token, reason }) {
+    async sendMessage({ type, requestId, reason }) {
       messages.push(type);
       if (reason) reasons.push(reason);
-      if (type === "amountReady") return amount.click({ token, expiresAt: now + 3000 });
+      if (type === "amountReady") {
+        this.requestId = requestId;
+        this.result = await main.submitOneSeat(requestId, now + 3000);
+        return;
+      }
       return { ok: true };
     }
   };
   const context = vm.createContext({
     window: { addEventListener() {} }, requestAnimationFrame() {},
-    document, jraPage, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
+    document, jraPage, crypto, CustomEvent, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
     location: { href: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${seat.eventId}` },
     MutationObserver: class { observe() {} },
     Date: { now: () => now },
@@ -105,6 +135,12 @@ function seatPage({ delayLink = false, delayModal = false } = {}) {
   }
   return {
     tick, runtime, input, caption, button, notice, amount, clicks, messages, reasons, link, links, radio, row,
+    main, manager,
+    finishTransition(time) {
+      now = time;
+      notice.visible = false;
+      dispatch(new Event("transitionend"), notice);
+    },
     redraw, showModal() { controls.set(box, initialModal); },
     removeNotice() {
       notice.visible = false;
@@ -162,6 +198,8 @@ test("注意事項を閉じた後、再描画中に一度消えた「1席」を�
   page.link.click = () => assert.fail("古いボタンを押しました");
   page.redraw();
   await page.tick(1000);
+  assert.deepEqual(page.clicks, ["確認", "次へ"]);
+  await page.tick(1250);
   assert.deepEqual(page.clicks, ["確認", "次へ", "1席"]);
   assert.deepEqual(page.messages, ["amountReady"]);
 });
@@ -207,6 +245,7 @@ test("クリック許可の応答中に再描画されたときも、同じ送�
     };
     await page.tick(250);
     await page.tick(500);
+    await page.tick(750);
     assert.deepEqual(page.clicks, index === 0 ? ["1席"] : []);
     assert.deepEqual(page.messages, ["amountReady"]);
   }
@@ -254,6 +293,9 @@ test("注意事項を1回チェックし、次へ進むボタンの有効化と�
   assert.deepEqual(clicks, ["確認", "次へ"]);
   notice.visible = false;
   await tick(1250);
+  await tick(1749);
+  assert.deepEqual(clicks, ["確認", "次へ"]);
+  await tick(1750);
   assert.deepEqual(clicks, ["確認", "次へ", "1席"]);
   assert.deepEqual(messages, ["amountReady"]);
 });
@@ -266,7 +308,7 @@ test("拡張が無効になったら確認欄や1席を押さない", async () =
   await page.tick(500);
   assert.deepEqual(page.messages, []);
   assert.deepEqual(page.clicks, []);
-  assert.ok(page.amount.click({ token: "token", expiresAt: 3000 }).error);
+  assert.ok(page.main.submitOneSeat("無効", 3000).error);
 });
 
 test("同じ注意事項を手動でチェックした場合も、有効になった「次へ進む」から1席まで進む", async () => {
@@ -288,6 +330,7 @@ test("同じ注意事項を手動でチェックした場合も、有効にな�
   notice.visible = false;
   await tick(1250);
   await tick(1500);
+  await tick(1750);
   assert.deepEqual(clicks, ["次へ", "1席"]);
   assert.deepEqual(messages, ["amountReady"]);
 });
@@ -342,14 +385,107 @@ test("重なりを待つ間のモーダル閉鎖・送信先変更・期限切�
   }
 });
 
-test("注意事項が既に閉じていれば、席数の並び順が変わっても1席を一度だけ押す", async () => {
-  const { tick, notice, links, clicks, messages, amount } = seatPage();
-  notice.visible = false;
-  links.reverse();
+test("席種の番号や席数の順序が変わっても1席を一度だけ押し、許可を再利用しない", async () => {
+  for (const rowIndex of [0, 4, 11, 19, 105]) {
+    const { tick, notice, links, clicks, messages, main, runtime, manager } = seatPage({ rowIndex });
+    notice.visible = false;
+    links.reverse();
+    await tick(250);
+    await tick(750);
+    assert.equal(runtime.result.started, "request");
+    assert.equal(manager.handler, null);
+    assert.ok(main.submitOneSeat(runtime.requestId, 3000).error);
+    assert.deepEqual(messages, ["amountReady"]);
+    assert.deepEqual(clicks, ["1席"]);
+  }
+});
+
+test("閉じる演出と再表示が終わってから連続で500ミリ秒待つ", async () => {
+  const { tick, notice, clicks, messages } = seatPage();
   await tick(250);
-  assert.ok(amount.click({ token: "token", expiresAt: 3000 }).error);
-  assert.deepEqual(messages, ["amountReady"]);
-  assert.deepEqual(clicks, ["1席"]);
+  await tick(500);
+  notice.show = false;
+  await tick(750);
+  notice.visible = false;
+  await tick(1000);
+  notice.visible = true;
+  await tick(1250);
+  notice.visible = false;
+  await tick(1500);
+  await tick(1999);
+  assert.deepEqual(messages, []);
+  await tick(2000);
+  assert.deepEqual(clicks, ["確認", "次へ", "1席"]);
+});
+
+test("定期確認の間に演出が終わった場合、その時刻から500ミリ秒後に1席を押す", async () => {
+  const { tick, finishTransition, clicks, notice } = seatPage();
+  await tick(250);
+  await tick(500);
+  notice.show = false;
+  await tick(750);
+  finishTransition(900);
+  await tick(1000);
+  await tick(1250);
+  assert.deepEqual(clicks, ["確認", "次へ"]);
+  await tick(1400);
+  assert.deepEqual(clicks, ["確認", "次へ", "1席"]);
+});
+
+test("処理中または送信処理のないページでは押さない", async () => {
+  for (const busy of [true, false]) {
+    const { notice, manager, main, tick, clicks, runtime } = seatPage();
+    notice.visible = false;
+    if (busy) manager.get_isInAsyncPostBack = () => true;
+    else delete main.window.__doPostBack;
+    await tick(250);
+    await tick(750);
+    assert.ok(runtime.result.error);
+    assert.deepEqual(clicks, []);
+  }
+});
+
+test("無反応や別の送信先への通信でクリック済みにせず、監視を解除する", async () => {
+  for (const other of [true, false]) {
+    const { tick, notice, link, main, manager, runtime, clicks } = seatPage();
+    notice.visible = false;
+    main.setTimeout = callback => setImmediate(callback);
+    main.clearTimeout = clearImmediate;
+    link.click = () => {
+      clicks.push("1席");
+      if (other) manager.handler(manager, {
+        get_request: () => ({ get_body: () => "__EVENTTARGET=ctl00%24BtnLogout" }),
+        get_postBackElement: () => link
+      });
+    };
+    await tick(250);
+    await tick(750);
+    assert.equal(runtime.result, null);
+    assert.equal(manager.handler, null);
+    assert.deepEqual(clicks, ["1席"]);
+  }
+});
+
+test("非同期通信のイベントがない場合は、処理中の表示を確認する", async () => {
+  const { tick, notice, link, main, runtime } = seatPage();
+  notice.visible = false;
+  delete main.window.Sys;
+  let processing = false;
+  const progress = {
+    parentElement: {}, getBoundingClientRect: () => ({ height: 200 }), checkVisibility: () => processing
+  };
+  main.document.querySelector = selector => selector.includes("close-when-bfc") ? progress : null;
+  let observe;
+  main.MutationObserver = class {
+    constructor(callback) { observe = callback; }
+    observe(node) { assert.equal(node, progress.parentElement); }
+    disconnect() { observe = null; }
+  };
+  link.click = () => { processing = true; observe(); };
+  await tick(250);
+  await tick(750);
+  assert.equal(runtime.result.started, "progress");
+  assert.equal(observe, null);
 });
 
 test("1席のクリック許可を待つ間に画面が変わったら、クリックも再送もしない", async () => {
@@ -372,6 +508,7 @@ test("1席のクリック許可を待つ間に画面が変わったら、クリ�
     };
     await page.tick(250);
     await page.tick(500);
+    await page.tick(750);
     assert.deepEqual(page.clicks, []);
     assert.equal(page.messages.filter(type => type === "amountReady").length, 1);
   }

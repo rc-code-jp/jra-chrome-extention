@@ -44,8 +44,10 @@ const seatAmount = (() => {
     }
     // 再描画時も最初の送信先を保持し、リンクと席数の両方がそろうまで待つ。
     if (!href) return {};
-    target.href ??= href;
-    if (href !== target.href) return { error: "「1席」の送信先が変わりました。" };
+    const destination = seatPostBackTarget(href);
+    if (target.destination && target.destination !== destination) return { error: "「1席」の送信先が変わりました。" };
+    if (!destination) return { error: "「1席」の送信先を確認できません。" };
+    target.destination ??= destination;
     const amount = only(link.parentElement, ':scope > input[type="hidden"][name$="$HdnAmount"]');
     if (!amount || amount.disabled) return {};
     if (!isOneSeatLink({
@@ -72,8 +74,18 @@ const seatAmount = (() => {
     const { link, error } = resolveLink(target);
     if (error) return { error };
     // 「1席」は注意事項の背後にもある。is_show が外れた後も閉じる演出が終わるまで待つ。
-    if (confirming || notice?.classList.contains("is_show")) return { status: "notice" };
-    if (!link || visible(notice) || !visible(modal) || !visible(link)) return { status: "wait" };
+    if (confirming || notice?.classList.contains("is_show") || visible(notice)) {
+      target.closedAt = null;
+      return { status: "notice" };
+    }
+    // 閉じた後に注意事項が再表示された場合は、最後に閉じた時点から待ち直す。
+    // 注意事項がない席は待たない。要素が削除された場合も閉じた後の待機は続ける。
+    if (notice || target.closedAt !== undefined) {
+      target.closedAt ??= Date.now();
+      const remaining = target.closedAt + SEAT_NOTICE_SETTLE_MS - Date.now();
+      if (remaining > 0) return { status: "wait", delay: Math.min(250, remaining) };
+    }
+    if (!link || !visible(modal) || !visible(link)) return { status: "wait" };
     if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
     if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
     if (loggedIn(label(document.body)) === false) return { error: "ログイン状態を確認できません。" };
@@ -95,21 +107,16 @@ const seatAmount = (() => {
     try {
       const confirming = confirmationModals.check();
       if (pending !== target) return;
-      const { status, link, error } = amountState(target, confirming);
+      const { status, link, error, delay = 250 } = amountState(target, confirming);
       if (error) return stop(error);
       if (status === "notice") {
         waitForNotice(target);
       } else if (status === "ready") {
         // 許可は一度しか使えない。リンクが押せる位置に出てから依頼する。
         link.scrollIntoView({ block: "center", behavior: "instant" });
-        if (hitTest(link)) {
-          target.requested = true;
-          await extensionContext.send({ type: "amountReady", token: target.seat.token });
-          if (pending === target) cancel();
-          return;
-        }
+        if (hitTest(link)) return await requestClick(target);
       }
-      if (pending === target) timer = setTimeout(check, 250);
+      if (pending === target) timer = setTimeout(check, delay);
     } catch {
       if (pending === target) stop("席数選択画面の確認中にエラーが発生しました。");
     }
@@ -121,24 +128,37 @@ const seatAmount = (() => {
     const modal = only(radio.parentElement, modalSelector);
     const notice = modal && only(modal, noticeSelector);
     const links = modal ? oneSeatLinks(modal) : [];
-    const href = links.length === 1 ? links[0].getAttribute("href") || null : null;
-    pending = { ...opened, seat, modal, notice, radioId: radio.id, href };
+    const destination = links.length === 1 ? seatPostBackTarget(links[0].getAttribute("href")) : undefined;
+    pending = { ...opened, seat, modal, notice, radioId: radio.id, destination };
+    if (notice) pending.closedAt = null;
     timer = setTimeout(check, 250);
     return true;
   }
 
-  function click({ token, expiresAt }) {
-    const target = pending;
-    const error = { error: "「1席」を安全に確認できなかったためクリックしませんでした。" };
-    if (!target?.requested || target.seat.token !== token) return error;
-    cancel();
-    const current = amountState(target);
-    if (current.error) return { error: current.error };
-    if (current.status !== "ready") return { error: "クリック直前に「1席」が選択できなくなりました。" };
-    if (!hitTest(current.link)) return { error: "「1席」に別の要素が重なっています。" };
-    if (!(Date.now() < expiresAt)) return { error: "「1席」のクリック許可が期限切れになりました。" };
-    current.link.click();
-    return { clicked: true };
+  async function requestClick(target) {
+    // ワーカーが同じ文書に注入した処理へ、最終確認した要素そのものを同期的に渡す。
+    // 監視トークンはページに渡さず、この操作限りのイベント名を使う。
+    const requestId = crypto.randomUUID();
+    const respond = () => {
+      if (pending !== target || !extensionContext.active()) return;
+      cancel();
+      const current = amountState(target);
+      const reply = requestId + "-result";
+      if (current.status !== "ready" || !hitTest(current.link)) {
+        const reason = current.error || (current.link ? "「1席」に別の要素が重なっています。" :
+          "クリック直前に「1席」が選択できなくなりました。");
+        document.dispatchEvent(new CustomEvent(reply, { detail: reason }));
+        return;
+      }
+      current.link.dispatchEvent(new CustomEvent(reply, { detail: target.destination }));
+    };
+    document.addEventListener(requestId, respond, { once: true });
+    try {
+      await extensionContext.send({ type: "amountReady", token: target.seat.token, requestId });
+    } finally {
+      document.removeEventListener(requestId, respond);
+    }
+    if (pending === target) cancel();
   }
 
   function userAction(event) {
@@ -151,5 +171,11 @@ const seatAmount = (() => {
     if (!pending.notice?.contains(event.target)) stop();
   }
   document.addEventListener("change", userAction, true);
-  return { begin, click, cancel, userAction };
+  // 0.25秒ごとの確認の合間に閉じた場合も、演出の終了時刻から0.5秒を計る。
+  document.addEventListener("transitionend", ({ target }) => {
+    if (pending?.notice === target && !target.classList.contains("is_show") && !visible(target)) {
+      pending.closedAt ??= Date.now();
+    }
+  }, true);
+  return { begin, cancel, userAction };
 })();
