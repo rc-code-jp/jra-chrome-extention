@@ -214,7 +214,8 @@ test("受付時に1回だけ通知し、確認待ちや「1席」のクリック
   const { state } = await status();
   assert.equal(state.phase, "amountClicked");
   assert.match(state.message, /「1席」/);
-  assert.equal(state.seat, null);
+  assert.equal(state.seat.step, "result");
+  assert.equal(state.seat.noticeWaiting, false);
   assert.equal(badges.at(-1), "済");
   assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount"]);
   const restored = (await report("ready")).pageAlert;
@@ -275,7 +276,7 @@ test("席数選択中も選択後も、ログアウトで受付通知を閉じ�
     assert.ok((await status()).state.pageAlert);
     await report("logout");
     assert.ok(commands.includes("dismissAlert"));
-    assert.equal(commands.includes("cancelAmount"), !selected);
+    assert.ok(commands.includes("cancelAmount"));
     assert.equal((await status()).state.seat, null);
     const restored = await report("ready");
     assert.equal(restored.ok, true);
@@ -410,9 +411,77 @@ test("「1席」はサイトの処理開始を確認した場合だけクリッ�
     await report("amountReady");
     const { state } = await status();
     assert.equal(attempts, 1);
-    assert.equal(state.seat, null);
+    if (result?.started) assert.equal(state.seat.step, "result");
+    else assert.equal(state.seat, null);
     assert.equal(state.phase, phase);
     assert.match(state.message, phase === "unknown" ? /再送しません/ : /処理開始を確認/);
+  }
+});
+
+test("エラーを閉じるたびに同じ文書で席を選び直し、元の期限内で新しい許可を一度ずつ使う", async () => {
+  const monitor = await startMonitor();
+  const { found, report, status, commands, seats } = monitor;
+  await found();
+  await report("ready");
+  const first = (await status()).state.seat;
+  const tokens = new Set([first.token]);
+  await report("retrySeat");
+  for (let i = 0; i < 2; i++) {
+    await report("amountReady");
+    await report("amountReady");
+    const waiting = (await status()).state.seat;
+    assert.equal(waiting.step, "result");
+    await report("retrySeat", { ...seats, documentId: "other" });
+    await report("retrySeat", { ...seats, url: seats.url.replace("0920", "0921") });
+    assert.deepEqual((await status()).state.seat, waiting);
+    await Promise.all([report("retrySeat"), report("retrySeat")]);
+    const { state } = await status();
+    assert.equal(state.seat.step, "amount");
+    assert.equal(state.seat.expiresAt, first.expiresAt);
+    assert.equal(state.seat.documentId, first.documentId);
+    assert.equal(tokens.has(state.seat.token), false);
+    tokens.add(state.seat.token);
+    assert.match(state.message, /空席を再確認/);
+  }
+  await report("amountReady");
+  await report("ready", { ...seats, documentId: "next", url: "https://jra-tickets.jp/Next.aspx" });
+  await report("retrySeat");
+  const { state } = await status();
+  assert.equal(state.seat, null);
+  assert.equal(state.phase, "amountClicked");
+  assert.deepEqual(commands, ["start", "click", "openSeat", "clickAmount", "openSeat", "clickAmount", "openSeat", "clickAmount", "cancelAmount"]);
+  assertSingleNotification(monitor);
+});
+
+test("結果待ちでの停止、期限切れ、空席なし、送信結果不明では、次の「1席」を押さない", async () => {
+  for (const outcome of ["stop", "expired", "sold", "unknown"]) {
+    const monitor = await startMonitor();
+    const { found, report, status, stop, chrome, context, commands } = monitor;
+    await found();
+    await report("ready");
+    if (outcome === "unknown") chrome.scripting.executeScript = async () => [{ result: { outcome: "no-request" } }];
+    await report("amountReady");
+    if (outcome === "stop") assert.ok((await stop()).ok);
+    if (outcome === "expired") {
+      const { seat } = (await status()).state;
+      context.Date = { now: () => seat.expiresAt };
+    }
+    if (outcome === "sold") {
+      const send = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = (id, message) => message.type === "openSeat"
+        ? { error: "選択可能な通常席を確認できませんでした。" } : send(id, message);
+    }
+    await report("retrySeat");
+    await report("retrySeat");
+    await report("amountReady");
+    const { state } = await status();
+    assert.equal(state.seat, null);
+    if (outcome === "sold") assert.match(state.message, /通常席/);
+    if (outcome === "stop") assert.match(state.message, /再試行を中止/);
+    if (outcome === "expired") assert.match(state.message, /期限/);
+    assert.equal(commands.filter(cmd => cmd === "openSeat").length, 1);
+    assert.equal(commands.filter(cmd => cmd === "clickAmount").length, outcome === "unknown" ? 0 : 1);
+    assertSingleNotification(monitor);
   }
 });
 

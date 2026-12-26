@@ -34,7 +34,7 @@ const jraPage = (() => {
   }
 
   function blocked(except) {
-    const dialogs = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .page_popup, .page_popup_inner, [x-bind="popup"]');
+    const dialogs = document.querySelectorAll('#messageDialog, #confirmDialog, dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .page_popup, .page_popup_inner, [x-bind="popup"]');
     return !!document.querySelector("#mouse-cursor.page-wrapper") ||
       [...dialogs].some(node => (!except || !node.contains(except)) && visible(node));
   }

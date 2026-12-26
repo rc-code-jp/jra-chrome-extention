@@ -71,19 +71,30 @@ async function finish(tabId, id, phase, message, seat) {
   }
 }
 
-function cancelSeat(tabId, state, reason) {
-  const selectingAmount = state.seat?.step === "amount";
-  if (selectingAmount) {
+function leaveSeat(tabId, state) {
+  // 「1席」の送信後は通常の画面遷移でも一覧を離れる。確保の成否は判定しない。
+  if (state.seat.step === "result") return endSeat(tabId, state);
+  return cancelSeat(tabId, state, "座席一覧が再読み込みされたか、別の画面に移動しました。");
+}
+
+function endSeat(tabId, state) {
+  if (state.seat?.step === "amount" || state.seat?.step === "result") {
     chrome.tabs.sendMessage(tabId, { type: "cancelAmount" }, { documentId: state.seat.documentId }).catch(() => {});
   }
+  return save(tabId, { ...state, seat: null });
+}
+
+function cancelSeat(tabId, state, reason) {
   if (reason) {
     console.warn("[JRA 1席] ワーカー", reason);
-    return save(tabId, { ...state, seat: null, phase: "amountFailed", message: reason });
+    return endSeat(tabId, { ...state, phase: "amountFailed", message: reason });
   }
-  const message = selectingAmount
+  const message = state.seat?.step === "result"
+    ? "「1席」クリック後の再試行を中止しました。確保状況はサイトで確認してください。"
+    : state.seat?.step === "amount"
     ? "席数の自動選択を中止しました。席数は手動で選んでください。"
     : state.message + " おまかせ席選択を中止しました。";
-  return save(tabId, { ...state, seat: null, message });
+  return endSeat(tabId, { ...state, message });
 }
 
 // ワーカーが処理途中で終了しても、次のメッセージで状態を照合する。
@@ -92,7 +103,10 @@ async function snapshot() {
   const states = await storage.get(null);
   for (const [key, state] of Object.entries(states)) {
     const tabId = Number(key);
-    if (state.seat && state.seat.expiresAt <= Date.now()) {
+    if (state.seat?.step === "result" && state.seat.expiresAt <= Date.now()) {
+      await endSeat(tabId, { ...state, phase: "unknown",
+        message: "「1席」の送信後に待機期限が切れました。再試行せず、確保状況をサイトで確認してください。" });
+    } else if (state.seat && state.seat.expiresAt <= Date.now()) {
       const reason = state.seat.siteBusy
         ? "サイトの処理待ちのまま「1席」の選択期限が切れました。"
         : state.seat.step === "amount"

@@ -25,6 +25,7 @@ async function render() {
   const running = isMonitoring(state);
   const pendingSeat = state?.seat;
   const pendingAmount = pendingSeat?.step === "amount";
+  const waitingResult = pendingSeat?.step === "result";
   const canStop = running || !!pendingSeat;
   const eventId = eventIdFromUrl(tab.url);
   const ready = isTargetTab(tab, eventId);
@@ -41,7 +42,7 @@ async function render() {
   statusLabel.className = pendingSeat?.noticeWaiting || ["error", "unknown", "amountFailed"].includes(state?.phase) ? "warning" : "";
   statusLabel.textContent = elsewhere ? "別のタブで監視中" :
     pendingSeat?.noticeWaiting ? "注意事項の確認待ち" : pendingSeat?.siteBusy ? "サイトの処理待ち" :
-    pendingAmount ? "「1席」の表示待ち" :
+    waitingResult ? "「1席」の結果待ち" : pendingAmount ? "「1席」の表示待ち" :
     state?.phase === "amountFailed" ? "「1席」を選択できませんでした" :
     state?.phase === "amountClicked" ? "「1席」クリック済み" : pendingSeat ? "座席一覧の読み込み待ち" :
     running ? "監視中" : state?.phase === "done" ? "クリック済み・監視終了" :
@@ -53,12 +54,14 @@ async function render() {
   notificationErrors.textContent = state?.notificationErrors?.join(" ") ?? "";
   notificationErrors.hidden = !notificationErrors.textContent;
 
-  toggle.textContent = pendingAmount ? "席数の自動選択を中止" :
+  toggle.textContent = waitingResult ? "再試行を中止" : pendingAmount ? "席数の自動選択を中止" :
     pendingSeat ? "おまかせ席選択を中止" : running ? "監視を停止" : "監視を開始";
   toggle.classList.toggle("stop", canStop);
   toggle.disabled = busy || (!canStop && !canStart);
   toggle.dataset.action = canStop ? "stop" : "start";
-  note.textContent = pendingSeat?.noticeWaiting
+  note.textContent = waitingResult
+    ? "「指定された公演は購入することができません。」が表示された場合だけ、閉じて最新の空席から選び直します。最初の席数選択から最大2分間です。"
+    : pendingSeat?.noticeWaiting
     ? "注意事項が完全に閉じてから0.5秒待ち、「1席」を自動でクリックします。申込・購入は手動です。"
     : pendingSeat ? "確認モーダルは常に自動で閉じます。10秒たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。"
     : running || elsewhere ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"

@@ -51,6 +51,12 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   }
   const links = ["1", "2"].map(seatLink);
   const [link] = links;
+  const dialog = { visible: false };
+  const errorText = { textContent: "指定された公演は購入することができません。" };
+  const close = {
+    textContent: "閉じる", matches: selector => selector === 'button[type="button"]',
+    click() { clicks.push("閉じる"); dialog.visible = false; }
+  };
   const panel = {};
   const handlers = new Map();
   function dispatch(event, target) {
@@ -66,7 +72,8 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     querySelectorAll: () => controls.has(box) && notice.isConnected !== false ? [input] : []
   };
   const controls = new Map([
-    [document, { "input.modal_open:checked": radio }],
+    [document, { "input.modal_open:checked": radio, "#messageDialog": dialog }],
+    [dialog, { "#messageDialogContent": errorText, "#messageDialogCloseButton": close }],
     [box, { ":scope > .entry_modal > .modal_wrap > .modal_content": modal }],
     [modal, { ":scope > .seat_select_modal": panel, ':scope > [x-data="confirmPopup"] > .page_popup': notice }],
     [panel, { ":scope > h3": { textContent: "おまかせ席選択" },
@@ -79,7 +86,8 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     normalize: text => text, label: node => node.textContent,
     visible: node => !!node && node.visible !== false,
     disabled: node => node.disabled, hitTest: node => !node.covered,
-    blocked: except => notice.visible && !notice.contains(except), loggedIn: () => true
+    blocked: except => (notice.visible && !notice.contains(except)) || (dialog.visible && except !== dialog),
+    loggedIn: () => true
   };
   const seat = { eventId: "202611130000009039", reception: "0920", token: "token", expiresAt: 120000 };
   const manager = {
@@ -139,7 +147,7 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   }
   return {
     tick, runtime, input, caption, button, notice, amount, clicks, messages, reasons, link, links, radio, row,
-    main, manager, logs,
+    main, manager, logs, dialog, errorText, close, context, controls, modal, seat,
     finishTransition(time) {
       now = time;
       notice.visible = false;
@@ -153,6 +161,116 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     }
   };
 }
+
+async function submittedPage() {
+  const page = seatPage();
+  page.notice.visible = false;
+  await page.tick(250);
+  await page.tick(750);
+  assert.deepEqual(page.clicks, ["1席"]);
+  page.dialog.visible = true;
+  return page;
+}
+
+test("指定のエラーを閉じ、通信完了と非表示を確認してから再び注意事項と新しい1席を選択する", async () => {
+  const page = await submittedPage();
+  const { tick, amount, runtime, seat, row, radio, clicks, messages, dialog, notice } = page;
+  const send = runtime.sendMessage.bind(runtime);
+  runtime.sendMessage = async message => {
+    if (message.type === "retrySeat") {
+      assert.equal(dialog.visible, false);
+      assert.equal(amount.takeRetry("古い許可"), false);
+      assert.ok(amount.takeRetry(message.token));
+      assert.equal(amount.takeRetry(message.token), false);
+      clicks.push("おまかせ");
+      page.redraw();
+      notice.visible = true;
+      assert.ok(amount.begin({ row, name: row.name, radio, button: { control: radio } }, { ...seat, token: "新しい許可" }));
+    }
+    return send(message);
+  };
+  assert.equal(amount.takeRetry(seat.token), false);
+  await tick(1000);
+  assert.deepEqual(clicks, ["1席", "閉じる"]);
+  page.main.document.querySelector = selector => selector.includes("close-when-bfc") ? {} : null;
+  await tick(1250);
+  assert.deepEqual(messages, ["amountReady"]);
+  page.main.document.querySelector = () => null;
+  await tick(1500);
+  await tick(1750);
+  await tick(2000);
+  notice.visible = false;
+  await tick(2250);
+  await tick(2750);
+  await tick(3000);
+  assert.deepEqual(clicks, ["1席", "閉じる", "おまかせ", "確認", "次へ", "1席"]);
+  assert.deepEqual(messages, ["amountReady", "retrySeat", "amountReady"]);
+});
+
+test("送信前からのエラー、別の文言、不正な閉じるボタン、手動操作、画面移動では閉じずに終了する", async () => {
+  const before = seatPage();
+  before.notice.visible = false;
+  before.dialog.visible = true;
+  await before.tick(250);
+  await before.tick(750);
+  assert.deepEqual(before.clicks, []);
+  assert.deepEqual(before.messages, ["amountCancel"]);
+  for (const change of [
+    page => { page.errorText.textContent += "ログアウトしました。"; },
+    page => { page.close.textContent = "購入する"; },
+    page => { page.close.matches = () => false; },
+    page => { page.close.covered = true; },
+    page => { page.close.disabled = true; },
+    page => page.amount.userAction({ type: "pointerdown", target: page.close, isTrusted: true }),
+    page => { page.context.location.href = "https://jra-tickets.jp/Next.aspx"; },
+    page => { delete page.runtime.id; }
+  ]) {
+    const page = await submittedPage();
+    change(page);
+    await page.tick(1000);
+    await page.tick(1250);
+    assert.deepEqual(page.clicks, ["1席"]);
+    assert.ok(!page.messages.includes("retrySeat"));
+  }
+});
+
+test("エラーが閉じない、閉じた直後に中止、時間切れのときは再試行しない", async () => {
+  for (const change of ["stuck", "manual", "cancel", "expired"]) {
+    const page = await submittedPage();
+    if (change === "stuck") page.close.click = () => page.clicks.push("閉じる");
+    await page.tick(1000);
+    if (change === "manual") page.amount.userAction({ type: "keydown", target: {}, isTrusted: true });
+    if (change === "cancel") page.amount.cancel();
+    await page.tick(change === "expired" ? page.seat.expiresAt : 1250);
+    await page.tick(120250);
+    assert.deepEqual(page.clicks, ["1席", "閉じる"]);
+    assert.ok(!page.messages.includes("retrySeat"));
+  }
+});
+
+test("エラーの背後に残る席数画面は、自動で開いた同じ席の閉じるラベルだけを押す", async () => {
+  for (const same of [true, false]) {
+    const page = await submittedPage();
+    const { radio, modal, controls, context, amount, clicks, messages } = page;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "seat-selection.js"), "utf8"), context);
+    const control = { id: same ? "modal_close_11" : "modal_close_12", parentElement: radio.parentElement, matches: () => true };
+    modal.parentElement = {};
+    controls.set(modal.parentElement, { ":scope > label.close_label_black[for]": {
+      control, hasAttribute: () => false, click() {
+        clicks.push("席数画面を閉じる");
+        radio.checked = false;
+        control.checked = true;
+        amount.userAction({ type: "change", target: control, isTrusted: true });
+      }
+    } });
+    context.document.querySelector = selector => selector === "input.modal_open:checked" && radio.checked ? radio : null;
+    await page.tick(1000);
+    await page.tick(1250);
+    await page.tick(1500);
+    assert.deepEqual(clicks, same ? ["1席", "閉じる", "席数画面を閉じる"] : ["1席", "閉じる"]);
+    assert.deepEqual(messages, ["amountReady", same ? "retrySeat" : "amountCancel"]);
+  }
+});
 
 test("席数画面や「1席」が遅れて表示されても、同じ席種のボタンを一度だけ押す", async () => {
   for (const delayModal of [false, true]) {

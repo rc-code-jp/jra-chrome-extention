@@ -1,5 +1,16 @@
 const seatSelection = (() => {
   const { label, only, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
+  let activating;
+
+  // ラベルを押すと、対応するラジオボタンにも信頼済みの click と change が届く。
+  function clickLabel(button) {
+    activating = button.control;
+    try {
+      button.click();
+    } finally {
+      activating = null;
+    }
+  }
 
   function eligibleName(row) {
     const type = only(row, ":scope > div.type");
@@ -55,9 +66,23 @@ const seatSelection = (() => {
         Date.now() >= seat.expiresAt) {
       return { error: "座席の表示が変わったため自動操作を中止しました。" };
     }
-    current.button.click();
+    clickLabel(current.button);
     return { clicked: true, ...current };
   }
 
-  return { openFirstSeat, eligibleName };
+  // 一覧が差し替わらず、送信した席数画面が残っているときだけ、同じ行の閉じるラベルを押す。
+  function closePrevious({ row, radio, radioId, modal }) {
+    if (only(document, "input.modal_open:checked") !== radio || radio.id !== radioId ||
+        !modal.isConnected || modal.closest("li") !== row || radio.closest("li") !== row) return false;
+    const close = only(modal.parentElement, ":scope > label.close_label_black[for]");
+    const control = close?.control;
+    if (!visible(close) || disabled(close) || close.hasAttribute("onclick") ||
+        !control?.matches('input.modal_close[type="radio"][name="modal_trigger"]:enabled:not([onclick])') ||
+        control.id !== radioId.replace("modal_open_", "modal_close_") ||
+        control.parentElement !== radio.parentElement) return false;
+    clickLabel(close);
+    return control.checked && !radio.checked;
+  }
+
+  return { openFirstSeat, eligibleName, closePrevious, get activating() { return activating; } };
 })();

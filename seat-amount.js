@@ -4,6 +4,7 @@ const seatAmount = (() => {
   const modalSelector = ":scope > .entry_modal > .modal_wrap > .modal_content";
   const noticeSelector = ':scope > [x-data="confirmPopup"] > .page_popup';
   const settling = "注意事項が閉じたため0.5秒待機します。";
+  const unavailable = "指定された公演は購入することができません。";
   let pending;
   let timer;
 
@@ -28,6 +29,11 @@ const seatAmount = (() => {
     const { token } = pending.seat;
     cancel();
     extensionContext.send({ type: "amountCancel", token, reason }).catch(() => {});
+  }
+
+  function busy() {
+    return !!document.querySelector("#mouse-cursor.page-wrapper") ||
+      visible(document.querySelector('[role="status"] > .close-when-bfc'));
   }
 
   function sameSeat({ row, radio, radioId, button, name }) {
@@ -103,8 +109,7 @@ const seatAmount = (() => {
         status: "wait", reason: settling, delay: Math.min(250, remaining)
       };
     }
-    if (document.querySelector("#mouse-cursor.page-wrapper") ||
-        visible(document.querySelector('[role="status"] > .close-when-bfc'))) {
+    if (busy()) {
       return { status: "busy", reason: "サイトの処理中表示が消えるまで待機します。" };
     }
     if (!link || !visible(modal) || !visible(link)) return { status: "wait", reason: "「1席」の表示待ち" };
@@ -122,6 +127,59 @@ const seatAmount = (() => {
     }
   }
 
+  // サイトはログアウトなどにも同じダイアログを使う。自動送信後に表示された指定の文言だけを閉じる。
+  function retryButton(dialog) {
+    const content = only(dialog, "#messageDialogContent");
+    const button = only(dialog, "#messageDialogCloseButton");
+    if (!visible(content) || label(content) !== unavailable || !visible(button) ||
+        !button.matches('button[type="button"]') || label(button) !== "閉じる" ||
+        disabled(button) || !hitTest(button)) return null;
+    return button;
+  }
+
+  async function checkResult(target) {
+    const { seat } = target;
+    if (Date.now() >= seat.expiresAt) return stop("「1席」の結果待ちの期限が切れました。");
+    if (!isSeatDestination(seat, location.href)) return cancel();
+    if (busy()) {
+      timer = setTimeout(check, 250);
+      return;
+    }
+    const dialog = only(document, "#messageDialog");
+    if (blocked(dialog) || loggedIn(label(document.body)) === false) {
+      return stop("別の画面またはログアウトを検出したため、再試行を中止しました。");
+    }
+    if (visible(dialog)) {
+      if (target.closedError) return stop("エラー画面が閉じなかったため再試行を中止しました。");
+      const button = retryButton(dialog);
+      if (!button) return stop("対象のエラーと「閉じる」を確認できないため、画面をそのまま残しました。");
+      target.closedError = true;
+      trace(target, "購入できない旨のエラーを閉じ、座席一覧の更新を待ちます。");
+      button.click();
+    } else if (target.closedError && document.querySelector("input.modal_open:checked")) {
+      if (target.closedModal || !seatSelection.closePrevious(target)) {
+        return stop("元の席数選択画面を閉じられないため、再試行を中止しました。");
+      }
+      target.closedModal = true;
+      trace(target, "元の席数選択画面を閉じました。");
+    } else if (target.closedError) {
+      // 後続の画面遷移や通信がなく、閉じる操作が反映された場合だけ一覧を選び直す。
+      target.retrying = true;
+      trace(target, "最新の空席から「おまかせ席選択」をやり直します。");
+      await extensionContext.send({ type: "retrySeat", token: seat.token });
+      if (pending === target) cancel();
+      return;
+    }
+    if (pending === target) timer = setTimeout(check, 250);
+  }
+
+  function takeRetry(token) {
+    if (!pending?.retrying || pending.seat.token !== token || busy() || blocked() ||
+        !isSeatDestination(pending.seat, location.href) || Date.now() >= pending.seat.expiresAt) return false;
+    cancel();
+    return true;
+  }
+
   async function check() {
     const target = pending;
     if (!target) return;
@@ -130,6 +188,7 @@ const seatAmount = (() => {
       return cancel();
     }
     try {
+      if (target.submitted) return await checkResult(target);
       const confirming = confirmationModals.check();
       if (pending !== target) return;
       const { status, link, error, reason, delay = 250 } = amountState(target, confirming);
@@ -183,14 +242,16 @@ const seatAmount = (() => {
         document.dispatchEvent(new CustomEvent(reply, { detail: "busy" }));
         return;
       }
-      cancel();
       if (current.status !== "ready" || !hitTest(current.link)) {
+        cancel();
         const reason = current.error || (current.link ? "「1席」に別の要素が重なっています。" :
           "クリック直前に「1席」が選択できなくなりました。");
         trace(target, reason, true);
         document.dispatchEvent(new CustomEvent(reply, { detail: reason }));
         return;
       }
+      target.submitted = true;
+      target.notice = null;
       trace(target, "クリック直前の再確認を通過しました。");
       current.link.dispatchEvent(new CustomEvent(reply, { detail: target.destination }));
     };
@@ -207,7 +268,7 @@ const seatAmount = (() => {
       document.removeEventListener(requestId, respond);
     }
     // ページ側が要素を受け取る前に処理中と返した場合だけ、元の期限内で再確認する。
-    if (pending === target && result?.busy) {
+    if (pending === target && !target.submitted && result?.busy) {
       target.siteBusy = true;
       trace(target, "サイトの別の通信が完了するまで待機します。");
       timer = setTimeout(check, 500);
@@ -215,11 +276,15 @@ const seatAmount = (() => {
     }
     if (result?.message || result?.error) trace(target, result.message || result.error, !result.started);
     else if (!result) trace(target, "拡張機能から結果が届きませんでした。再送しません。", true);
+    if (pending === target && target.submitted && ["request", "progress"].includes(result?.started)) {
+      timer = setTimeout(check, 250);
+      return;
+    }
     if (pending === target) cancel();
   }
 
   function userAction(event) {
-    if (!pending || !event.isTrusted) return;
+    if (!pending || !event.isTrusted || event.target === seatSelection.activating) return;
     // 自動チェックでも change が発生する。手動で外した場合は席数選択も中止する。
     if (event.type === "change" && confirmationModals.isCheckbox(event.target)) {
       if (!event.target.checked) stop();
@@ -235,5 +300,5 @@ const seatAmount = (() => {
       trace(pending, settling);
     }
   }, true);
-  return { begin, cancel, userAction };
+  return { begin, cancel, userAction, takeRetry };
 })();

@@ -183,6 +183,18 @@ test("サイトの処理待ちと中止ボタンを表示し、待機中も操�
   assert.equal((await ui.states())[1].seat, null);
 });
 
+test("「1席」の結果待ちを表示し、別タブからでも再試行を中止できる", async () => {
+  const seat = { step: "result", eventId, expiresAt: Date.now() + 60_000, documentId: "seats" };
+  const ui = await openPopup({ states: { 2: { ...previous, seat } } });
+  assert.equal(ui.status.textContent, "「1席」の結果待ち");
+  assert.match(ui.note.textContent, /指定された公演は購入することができません。/);
+  assert.equal(ui.toggle.textContent, "再試行を中止");
+  assert.equal(ui.toggle.disabled, false);
+  await ui.toggle.click();
+  assert.deepEqual(ui.commands, ["cancelAmount"]);
+  assert.equal((await ui.states())[2].seat, null);
+});
+
 test("監視終了後は通知の有無にかかわらず確認モーダルを常時閉じると案内する", async () => {
   for (const pageAlert of [null, { id: "entry" }]) {
     const ui = await openPopup({

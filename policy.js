@@ -57,10 +57,18 @@ function canOpenSeat(seat, sender, navigate, now) {
     !!seat.sourceDocumentId && !!sender.documentId && sender.documentId !== seat.sourceDocumentId;
 }
 
-function canSelectAmount(seat, sender, token, now) {
-  return seat?.step === "amount" && !!token && seat.token === token &&
+function matchesSeatAttempt(seat, sender, token, now) {
+  return !!token && seat?.token === token &&
     !!sender.documentId && sender.documentId === seat.documentId &&
     isSeatDestination(seat, sender.url) && now < seat.expiresAt;
+}
+
+function canSelectAmount(seat, sender, token, now) {
+  return seat?.step === "amount" && matchesSeatAttempt(seat, sender, token, now);
+}
+
+function canRetrySeat(seat, sender, token, now) {
+  return seat?.step === "result" && matchesSeatAttempt(seat, sender, token, now);
 }
 
 // 空白・引用符・末尾のセミコロンは許容する。空の引数を伴う単一の呼び出しに限定する。
@@ -86,6 +94,6 @@ function isEligibleSeat(name, rowText, stock) {
 if (typeof module !== "undefined") {
   module.exports = {
     eventIdFromUrl, isMonitoring, isTargetTab, acceptsReport, canResume, isVerifiedEntry,
-    receptionFromUrl, canOpenSeat, canSelectAmount, isOneSeatLink, isEligibleSeat
+    receptionFromUrl, canOpenSeat, canSelectAmount, canRetrySeat, isOneSeatLink, isEligibleSeat
   };
 }

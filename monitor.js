@@ -121,6 +121,7 @@
   // ページがすぐ遷移しない手動クリックも、自動操作より優先する。
   function onUserAction(event) {
     if (!event.isTrusted || event.button === 2 || ticketAlert.isTarget(event)) return;
+    if (event.type === "click" && event.target === seatSelection.activating) return;
     userInteracted = true;
     seatAmount.userAction(event);
     const control = event.target.closest?.('a, button, [role="button"], [onclick], input[type="submit"], input[type="button"]');
@@ -187,7 +188,9 @@
       case "click":
         return respond(click(message));
       case "openSeat": {
-        if (!allowSeat || userInteracted) return respond({ error: "手動操作を優先しました。" });
+        const retry = message.seat.step === "result";
+        const allowed = retry ? seatAmount.takeRetry(message.seat.token) : allowSeat;
+        if (!allowed || userInteracted) return respond({ error: "画面の移動または手動操作を検出しました。" });
         allowSeat = false;
         openSeat(message, respond, generation);
         return true;
