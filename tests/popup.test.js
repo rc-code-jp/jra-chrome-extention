@@ -170,6 +170,19 @@ test("席数選択に失敗したら、ポップアップに理由を残す", as
   assert.deepEqual(ui.commands, []);
 });
 
+test("サイトの処理待ちと中止ボタンを表示し、待機中も操作を止められる", async () => {
+  const seat = { step: "amount", siteBusy: true, eventId, expiresAt: Date.now() + 60_000 };
+  const ui = await openPopup({
+    states: { 1: { id: "busy", phase: "done", seat, message: "サイトの処理を待っています。" } },
+    url: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${eventId}`
+  });
+  assert.equal(ui.status.textContent, "サイトの処理待ち");
+  assert.equal(ui.toggle.textContent, "席数の自動選択を中止");
+  assert.equal(ui.toggle.disabled, false);
+  await ui.toggle.click();
+  assert.equal((await ui.states())[1].seat, null);
+});
+
 test("監視終了後は通知の有無にかかわらず確認モーダルを常時閉じると案内する", async () => {
   for (const pageAlert of [null, { id: "entry" }]) {
     const ui = await openPopup({

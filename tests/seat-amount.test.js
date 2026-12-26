@@ -12,6 +12,9 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   const messages = [];
   const reasons = [];
   const clicks = [];
+  const logs = [];
+  const log = (...args) => logs.push(args.join(" "));
+  const console = { info: log, warn: log, debug: log };
   const row = { isConnected: true, name: "指定席A" };
   const box = { contains: node => node === modal };
   const radio = { id: "modal_open_" + rowIndex, checked: true, parentElement: box, closest: () => row };
@@ -39,6 +42,7 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
       dispatchEvent(event) { dispatch(event, this); },
       scrollIntoView() {}, click() {
         clicks.push(value + "席");
+        dispatch(new Event("click"), this);
         manager.handler?.(manager, {
           get_request: () => ({ get_body: () => "__EVENTTARGET=" + encodeURIComponent(target + "$LinkButton") })
         });
@@ -52,7 +56,7 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   function dispatch(event, target) {
     const handler = handlers.get(event.type);
     if (handler?.once) handlers.delete(event.type);
-    handler?.callback({ target, detail: event.detail });
+    handler?.callback({ target, detail: event.detail, defaultPrevented: event.defaultPrevented });
   }
   const document = {
     body: {}, querySelector() { return null; },
@@ -84,7 +88,7 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     get_isInAsyncPostBack: () => false
   };
   const main = vm.createContext({
-    document, Event, URLSearchParams, Date: { now: () => now }, setTimeout, clearTimeout,
+    console, document, Event, URLSearchParams, Date: { now: () => now }, setTimeout, clearTimeout,
     window: { __doPostBack() {}, Sys: { WebForms: { PageRequestManager: { getInstance: () => manager } } } }
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "seat-submit.js"), "utf8"), main);
@@ -96,14 +100,14 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
       if (type === "amountReady") {
         this.requestId = requestId;
         this.result = await main.submitOneSeat(requestId, now + 3000);
-        return;
+        return this.result;
       }
       return { ok: true };
     }
   };
   const context = vm.createContext({
     window: { addEventListener() {} }, requestAnimationFrame() {},
-    document, jraPage, crypto, CustomEvent, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
+    console, document, jraPage, crypto, CustomEvent, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
     location: { href: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${seat.eventId}` },
     MutationObserver: class { observe() {} },
     Date: { now: () => now },
@@ -135,7 +139,7 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   }
   return {
     tick, runtime, input, caption, button, notice, amount, clicks, messages, reasons, link, links, radio, row,
-    main, manager,
+    main, manager, logs,
     finishTransition(time) {
       now = time;
       notice.visible = false;
@@ -432,16 +436,60 @@ test("定期確認の間に演出が終わった場合、その時刻から500�
   assert.deepEqual(clicks, ["確認", "次へ", "1席"]);
 });
 
-test("処理中または送信処理のないページでは押さない", async () => {
-  for (const busy of [true, false]) {
-    const { notice, manager, main, tick, clicks, runtime } = seatPage();
+test("別の通信が終わったら同じ1席だけを押し、待機中のログを繰り返さない", async () => {
+  const { notice, manager, tick, clicks, runtime, logs } = seatPage({ rowIndex: 3 });
+  notice.visible = false;
+  manager.get_isInAsyncPostBack = () => true;
+  await tick(250);
+  await tick(750);
+  assert.equal(runtime.result.busy, true);
+  await tick(1250);
+  await tick(1750);
+  assert.deepEqual(clicks, []);
+  assert.equal(logs.filter(entry => entry.includes("別の通信")).length, 1);
+  manager.get_isInAsyncPostBack = () => false;
+  await tick(2250);
+  await tick(2750);
+  assert.equal(runtime.result.started, "request");
+  assert.deepEqual(clicks, ["1席"]);
+  assert.ok(logs.some(entry => entry.includes("modal_open_3") && entry.includes("「1席」を検出")));
+  assert.ok(logs.some(entry => entry.includes("click() を実行")));
+  assert.ok(logs.some(entry => entry.includes("対象の非同期通信")));
+  assert.ok(logs.every(entry => entry.includes("[JRA 1席]") && !entry.includes(runtime.requestId) &&
+    !/token|__EVENTTARGET|https:|SeatAmountRepeater/.test(entry)));
+});
+
+test("通信待ちの間に手動操作、席種の変更、時間切れがあれば押さない", async () => {
+  for (const action of ["manual", "row", "timeout"]) {
+    const { notice, manager, tick, clicks, messages, amount, link, row } = seatPage();
     notice.visible = false;
-    if (busy) manager.get_isInAsyncPostBack = () => true;
-    else delete main.window.__doPostBack;
+    manager.get_isInAsyncPostBack = () => true;
     await tick(250);
     await tick(750);
-    assert.ok(runtime.result.error);
+    if (action === "manual") amount.userAction({ target: link, type: "pointerdown", isTrusted: true });
+    if (action === "row") row.name = "別の席";
+    manager.get_isInAsyncPostBack = () => false;
+    await tick(action === "timeout" ? 120000 : 1250);
+    assert.deepEqual(messages, ["amountReady", "amountCancel"]);
     assert.deepEqual(clicks, []);
+  }
+});
+
+test("処理中表示が消えてから再判定する。送信機能がなければ押さない", async () => {
+  for (const missing of [true, false]) {
+    const { notice, main, tick, clicks, messages, runtime } = seatPage();
+    notice.visible = false;
+    if (missing) delete main.window.__doPostBack;
+    const progress = { visible: true };
+    main.document.querySelector = selector => selector.includes("close-when-bfc") && progress.visible ? progress : null;
+    await tick(250);
+    await tick(750);
+    await tick(1000);
+    assert.deepEqual(messages, ["siteBusy"]);
+    progress.visible = false;
+    await tick(1250);
+    assert.deepEqual(clicks, missing ? [] : ["1席"]);
+    if (missing) assert.match(runtime.result.error, /送信処理/);
   }
 });
 
@@ -460,7 +508,29 @@ test("無反応や別の送信先への通信でクリック済みにせず、�
     };
     await tick(250);
     await tick(750);
-    assert.equal(runtime.result, null);
+    assert.equal(runtime.result.outcome, "no-event");
+    assert.equal(manager.handler, null);
+    assert.deepEqual(clicks, ["1席"]);
+  }
+});
+
+test("イベント後の無応答、既定の動作の取り消し、クリック時の例外を区別し、再度押さない", async () => {
+  for (const outcome of ["no-request", "prevented", "click-error"]) {
+    const { tick, notice, link, main, runtime, clicks, manager } = seatPage();
+    notice.visible = false;
+    main.setTimeout = callback => setImmediate(callback);
+    main.clearTimeout = clearImmediate;
+    link.click = () => {
+      clicks.push("1席");
+      if (outcome === "click-error") throw new Error("クリック失敗");
+      const event = new Event("click", { cancelable: true });
+      if (outcome === "prevented") event.preventDefault();
+      link.dispatchEvent(event);
+    };
+    await tick(250);
+    await tick(750);
+    await tick(1250);
+    assert.equal(runtime.result.outcome, outcome);
     assert.equal(manager.handler, null);
     assert.deepEqual(clicks, ["1席"]);
   }
@@ -472,7 +542,8 @@ test("非同期通信のイベントがない場合は、処理中の表示を�
   delete main.window.Sys;
   let processing = false;
   const progress = {
-    parentElement: {}, getBoundingClientRect: () => ({ height: 200 }), checkVisibility: () => processing
+    parentElement: {}, get visible() { return processing; },
+    getBoundingClientRect: () => ({ height: 200 }), checkVisibility: () => processing
   };
   main.document.querySelector = selector => selector.includes("close-when-bfc") ? progress : null;
   let observe;

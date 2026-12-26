@@ -77,6 +77,7 @@ function cancelSeat(tabId, state, reason) {
     chrome.tabs.sendMessage(tabId, { type: "cancelAmount" }, { documentId: state.seat.documentId }).catch(() => {});
   }
   if (reason) {
+    console.warn("[JRA 1席] ワーカー", reason);
     return save(tabId, { ...state, seat: null, phase: "amountFailed", message: reason });
   }
   const message = selectingAmount
@@ -92,7 +93,9 @@ async function snapshot() {
   for (const [key, state] of Object.entries(states)) {
     const tabId = Number(key);
     if (state.seat && state.seat.expiresAt <= Date.now()) {
-      const reason = state.seat.step === "amount"
+      const reason = state.seat.siteBusy
+        ? "サイトの処理待ちのまま「1席」の選択期限が切れました。"
+        : state.seat.step === "amount"
         ? "待機時間内に「1席」を選択できる状態になりませんでした。"
         : "待機時間内に座席一覧を確認できませんでした。";
       await cancelSeat(tabId, state, reason);

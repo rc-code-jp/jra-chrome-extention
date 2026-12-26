@@ -22,15 +22,14 @@ async function withClickTimeout(run) {
       run(),
       new Promise(resolve => { timer = setTimeout(() => resolve(null), CLICK_TIMEOUT_MS); })
     ]);
-  } catch {
-    return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
 function sendToTab(tabId, message, documentId) {
-  return withClickTimeout(() => chrome.tabs.sendMessage(tabId, message, documentId ? { documentId } : {}));
+  return withClickTimeout(() => chrome.tabs.sendMessage(tabId, message, documentId ? { documentId } : {}))
+    .catch(() => null);
 }
 
 async function control({ type, tabId, id, eventId }, states) {
@@ -138,28 +137,69 @@ async function canContinueSeat(tabId, state, sender) {
     Date.now() < state.seat.expiresAt;
 }
 
+async function waitForSite(tabId, state) {
+  const message = "サイトの処理が完了するまで「1席」のクリックを待っています。";
+  if (!state.seat.siteBusy) console.info("[JRA 1席] ワーカー", message);
+  const seat = { ...state.seat, noticeWaiting: false, siteBusy: true };
+  await storage.set({ [tabId]: { ...state, seat, message } });
+  return { busy: true };
+}
+
 async function selectAmountOnce(tabId, state, sender, requestId) {
   const seat = state.seat;
-  const unknown = "「1席」の送信開始を確認できませんでした。自動で再送しません。サイトの表示をご確認ください。";
+  const prefix = "[JRA 1席] ワーカー";
+  const unknown = "「1席」の実行結果が届きませんでした。自動で再送しません。";
   // 遷移で応答が失われても再度送信しない。
   const consumed = { ...state, seat: null, phase: "unknown", message: unknown };
-  await save(tabId, consumed);
-  if (!await canContinueSeat(tabId, state, sender)) {
-    return cancelSeat(tabId, state, interrupted(state.id) ? undefined : "座席一覧から移動したか、選択期限が切れました。");
+  await storage.set({ [tabId]: consumed });
+  async function abort() {
+    const reason = interrupted(state.id) ? undefined : "座席一覧から移動したか、選択期限が切れました。";
+    await cancelSeat(tabId, state, reason);
+    return { error: reason || "席数の自動選択を中止しました。" };
   }
-  const results = await withClickTimeout(() => chrome.scripting.executeScript({
-    target: { tabId, documentIds: [seat.documentId] },
-    world: "MAIN",
-    func: submitOneSeat,
-    args: [requestId, Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)]
-  }));
-  const result = results?.[0]?.result;
-  if (result?.error) return cancelSeat(tabId, state, result.error);
-  if (!["request", "progress"].includes(result?.started)) return;
-  await save(tabId, {
-    ...consumed, phase: "amountClicked",
-    message: `「${seat.name}」の「1席」をクリックし、サイトの処理開始を確認しました。申込・購入は手動で進めてください。`
-  });
+  if (!await canContinueSeat(tabId, state, sender)) return abort();
+
+  let result;
+  try {
+    const results = await withClickTimeout(() => chrome.scripting.executeScript({
+      target: { tabId, documentIds: [seat.documentId] },
+      world: "MAIN",
+      func: submitOneSeat,
+      args: [requestId, Math.min(seat.expiresAt, Date.now() + CLICK_TIMEOUT_MS)]
+    }));
+    result = results === null ? { outcome: "timeout" } : results?.[0]?.result;
+  } catch (error) {
+    // 例外の本文にはURLなどが含まれることがあるため、分類だけを記録する。
+    const denied = /permission|cannot access|not allowed/i.test(error?.message);
+    result = denied ? { error: "座席一覧でのスクリプト実行が許可されていません。" } : { outcome: "execution-error" };
+  }
+  if (result?.error) {
+    await cancelSeat(tabId, state, result.error);
+    return { error: result.error };
+  }
+  // クリック処理に入っていないことが明確な場合に限り、同じ席・同じ期限で待機に戻す。
+  if (result?.busy === true && !result.started && !result.outcome && !result.clicked) {
+    if (!await canContinueSeat(tabId, state, sender)) return abort();
+    return waitForSite(tabId, state);
+  }
+  if (["request", "progress"].includes(result?.started)) {
+    const message = `「${seat.name}」の「1席」をクリックし、サイトの処理開始を確認しました。申込・購入は手動で進めてください。`;
+    await save(tabId, { ...consumed, phase: "amountClicked", message });
+    console.info(prefix, "「1席」の処理開始を記録しました。", result.started);
+    return { started: result.started, message };
+  }
+  const reason = {
+    "execution-error": "座席一覧でのスクリプト実行中にエラーが発生しました。",
+    timeout: "座席一覧でのスクリプト実行結果が時間内に届きませんでした。",
+    "click-error": "「1席」のクリック中にエラーが発生しました。",
+    "no-event": "「1席」のクリック処理を呼び出しましたが、クリックイベントを確認できませんでした。",
+    prevented: "「1席」のクリック後にリンクの既定の動作が取り消されました。",
+    "no-request": "「1席」のクリックを確認しましたが、2秒以内に送信開始を確認できませんでした。"
+  }[result?.outcome];
+  const message = reason ? reason + "自動で再送しません。" : unknown;
+  console.warn(prefix, message);
+  await save(tabId, { ...consumed, message });
+  return { message };
 }
 
 async function handle(message, sender, popup) {
@@ -208,12 +248,15 @@ async function handle(message, sender, popup) {
   if (canSelectAmount(seat, sender, message.token, Date.now())) {
     if (message.type === "noticeWaiting" && !seat.noticeWaiting && await canContinueSeat(tabId, state, sender)) {
       await save(tabId, {
-        ...state, seat: { ...seat, noticeWaiting: true },
+        ...state, seat: { ...seat, noticeWaiting: true, siteBusy: false },
         message: `「${seat.name}」の注意事項が閉じていません。内容を確認し、「次へ進む」を押してください。`
       });
     }
+    if (message.type === "siteBusy" && !seat.siteBusy && await canContinueSeat(tabId, state, sender)) {
+      return waitForSite(tabId, state);
+    }
     if (message.type === "amountCancel") await cancelSeat(tabId, state, message.reason);
-    if (message.type === "amountReady") await selectAmountOnce(tabId, state, sender, message.requestId);
+    if (message.type === "amountReady") return selectAmountOnce(tabId, state, sender, message.requestId);
     return;
   }
 

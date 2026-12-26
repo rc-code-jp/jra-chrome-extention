@@ -290,6 +290,99 @@ test("「1席」の最終確認で失敗した場合は追加通知せず、ク�
   assert.equal((await status()).state.phase, "amountFailed");
 });
 
+test("クリック前に処理中なら同じ許可と期限で待機し、解除後の送信は一度だけ行う", async () => {
+  const monitor = await startMonitor();
+  const { chrome, found, report, status, commands } = monitor;
+  await found();
+  await report("ready");
+  const { seat } = (await status()).state;
+  const submit = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async () => [{ result: { busy: true } }];
+  for (let i = 0; i < 2; i++) {
+    assert.ok((await report("amountReady")).busy);
+    const { state } = await status();
+    assert.equal(state.seat.siteBusy, true);
+    assert.equal(state.seat.expiresAt, seat.expiresAt);
+    assert.equal(state.seat.token, seat.token);
+    assert.match(state.message, /処理が完了するまで/);
+  }
+  chrome.scripting.executeScript = submit;
+  assert.equal((await report("amountReady")).started, "request");
+  await report("amountReady");
+  assert.equal(commands.filter(cmd => cmd === "clickAmount").length, 1);
+  assert.equal((await status()).state.phase, "amountClicked");
+  assertSingleNotification(monitor);
+});
+
+test("サイトの処理待ちで中止・期限切れになった場合は許可を復元しない", async () => {
+  for (const cancel of [true, false]) {
+    const { chrome, found, report, stop, context, status } = await startMonitor();
+    await found();
+    await report("ready");
+    const { seat } = (await status()).state;
+    let attempts = 0;
+    chrome.scripting.executeScript = async () => {
+      attempts++;
+      return [{ result: { busy: true } }];
+    };
+    await report("amountReady");
+    if (cancel) await stop();
+    else context.Date = { now: () => seat.expiresAt };
+    await report("amountReady");
+    const { state } = await status();
+    assert.equal(state.seat, null);
+    assert.match(state.message, cancel ? /中止/ : /処理待ち.*期限/);
+    assert.equal(attempts, 1);
+  }
+});
+
+test("ページの実行失敗とクリック後の無応答を区別して理由を記録し、再送しない", async () => {
+  for (const [outcome, expected] of [
+    ["denied", /許可されていません/], ["exception", /スクリプト実行中にエラー/],
+    ["no-event", /イベントを確認できません/], ["prevented", /取り消され/],
+    ["click-error", /クリック中にエラー/], ["no-request", /2秒以内に送信開始/]
+  ]) {
+    const { chrome, found, report, status } = await startMonitor();
+    await found();
+    await report("ready");
+    let attempts = 0;
+    chrome.scripting.executeScript = async () => {
+      attempts++;
+      if (outcome === "denied") throw new Error("Cannot access page https://example.org/private");
+      if (outcome === "exception") throw new Error("中断");
+      return [{ result: { outcome } }];
+    };
+    const response = await report("amountReady");
+    await report("amountReady");
+    const { state } = await status();
+    assert.equal(state.seat, null);
+    assert.equal(state.message, response.error || response.message);
+    assert.match(state.message, expected);
+    assert.doesNotMatch(state.message, /https:/);
+    assert.equal(attempts, 1);
+  }
+});
+
+test("ページ側の応答が期限に間に合わなくても実行を繰り返さない", async () => {
+  const { chrome, context, found, report, status } = await startMonitor();
+  await found();
+  await report("ready");
+  let attempts = 0;
+  chrome.scripting.executeScript = () => {
+    attempts++;
+    return new Promise(() => {});
+  };
+  context.setTimeout = setImmediate;
+  context.clearTimeout = clearImmediate;
+  const result = await report("amountReady");
+  assert.match(result.message, /時間内に届きません/);
+  await report("amountReady");
+  assert.equal(attempts, 1);
+  const { state } = await status();
+  assert.equal(state.phase, "unknown");
+  assert.equal(state.message, result.message);
+});
+
 test("「1席」はサイトの処理開始を確認した場合だけクリック済みとし、応答がなくても再送しない", async () => {
   for (const [result, phase] of [
     [{ started: "progress" }, "amountClicked"], [{ clicked: true }, "unknown"], [null, "unknown"], [undefined, "unknown"]
