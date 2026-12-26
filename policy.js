@@ -77,11 +77,13 @@ function seatPostBackTarget(href) {
 }
 
 // 席種と席数は別の繰り返し項目。席数の位置は固定せず、同じ行の隠し項目と照合する。
-function isOneSeatLink({ text, value, radioId, name, href }) {
+function isOneSeatLink({ text, value, radioId, name, href, destination }) {
   if (text !== "1席" || value !== "1") return false;
+  // 生のリンクを受け取った場合は必ず解析する。画面側で照合済みなら送信先だけを渡せる。
+  if (href !== undefined) destination = seatPostBackTarget(href);
   const row = /^modal_open_0*(\d+)$/.exec(radioId)?.[1];
   const amount = /^(ctl\d+\$Main\$SeatListItemRepeater\$ctl0*(\d+)\$SeatListItem\$SeatAmountRepeater\$ctl\d+\$SeatAmountLinkButton)\$HdnAmount$/.exec(name);
-  return !!amount && row === amount[2] && seatPostBackTarget(href) === amount[1] + "$LinkButton";
+  return !!amount && row === amount[2] && destination === amount[1] + "$LinkButton";
 }
 
 function isEligibleSeat(name, rowText, stock) {

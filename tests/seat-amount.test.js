@@ -4,20 +4,39 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const crypto = require("node:crypto");
+const { worker } = require("./worker.js");
 
 // 実際の確認・席数選択処理に、同じ行のモーダルと手動で進められる時計を渡す。
-function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {}) {
+function seatPage({ delayLink = false, delayModal = false, rowIndex = 11, fromList = false } = {}) {
   let now = 0;
-  let timer;
+  let timer, nextDelay;
   const messages = [];
   const reasons = [];
   const clicks = [];
   const logs = [];
   const log = (...args) => logs.push(args.join(" "));
   const console = { info: log, warn: log, debug: log };
-  const row = { isConnected: true, name: "指定席A" };
+  const row = {
+    isConnected: true, name: "指定席A", stock: "seat_few",
+    get textContent() { return this.name; }, querySelectorAll: () => [], getAttribute: () => null
+  };
+  const type = { get innerText() { return row.name; } };
+  const mark = { classList: { contains: name => name === row.stock } };
   const box = { contains: node => node === modal };
-  const radio = { id: "modal_open_" + rowIndex, checked: true, parentElement: box, closest: () => row };
+  const radio = {
+    id: "modal_open_" + rowIndex, checked: !fromList, parentElement: box, closest: () => row,
+    matches: selector => selector.startsWith("input.modal_open")
+  };
+  const open = {
+    textContent: "おまかせ席選択", control: radio, htmlFor: radio.id, previousElementSibling: radio,
+    closest: () => row, hasAttribute: () => false, scrollIntoView() {},
+    click() {
+      clicks.push("おまかせ");
+      radio.checked = true;
+      notice.visible = true;
+      handlers.get("click")?.callback({ type: "click", target: radio, isTrusted: true });
+    }
+  };
   const modal = { isConnected: true, closest: () => row };
   const caption = { textContent: "注意事項を確認しました" };
   const input = {
@@ -65,14 +84,19 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     handler?.callback({ target, detail: event.detail, defaultPrevented: event.defaultPrevented });
   }
   const document = {
-    body: {}, querySelector() { return null; },
+    body: {}, querySelector: selector => selector === "input.modal_open:checked" && radio.checked ? radio : null,
     addEventListener(type, callback, options) { handlers.set(type, { callback, once: options?.once }); },
     removeEventListener(type) { handlers.delete(type); },
     dispatchEvent(event) { dispatch(event, this); },
     querySelectorAll: () => controls.has(box) && notice.isConnected !== false ? [input] : []
   };
   const controls = new Map([
-    [document, { "input.modal_open:checked": radio, "#messageDialog": dialog }],
+    [document, {
+      "input.modal_open:checked": radio, "#messageDialog": dialog, [`[id="${radio.id}"]`]: radio,
+      "ul.seat_list.seat_kind_select": { querySelectorAll: () => [row] }
+    }],
+    [row, { ":scope > div.type": type, ':scope > .modal_box label.btn_01[x-bind="popupTrigger"][for]': open }],
+    [type, { ":scope > span:is(.seat_vacant, .seat_few, .seat_none)": mark }],
     [dialog, { "#messageDialogContent": errorText, "#messageDialogCloseButton": close }],
     [box, { ":scope > .entry_modal > .modal_wrap > .modal_content": modal }],
     [modal, { ":scope > .seat_select_modal": panel, ':scope > [x-data="confirmPopup"] > .page_popup': notice }],
@@ -115,20 +139,22 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   };
   const context = vm.createContext({
     window: { addEventListener() {} }, requestAnimationFrame() {},
-    console, document, jraPage, crypto, CustomEvent, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
+    console, document, jraPage, crypto, CustomEvent, chrome: { runtime }, ticketAlert: { isTarget: () => false },
     location: { href: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${seat.eventId}` },
     MutationObserver: class { observe() {} },
     Date: class extends Date { static now() { return now; } },
-    setTimeout(callback) { timer = callback; }, clearTimeout() { timer = null; }
+    setTimeout(callback, delay) { timer = callback; nextDelay = delay; }, clearTimeout() { timer = null; }
   });
-  for (const file of ["settings.js", "extension-context.js", "policy.js", "content.js", "seat-amount.js"]) {
+  context.window.top = context.window;
+  for (const file of ["settings.js", "extension-context.js", "policy.js", "content.js", "seat-selection.js", "seat-amount.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
   }
   const amount = vm.runInContext("seatAmount", context);
   const initialModal = controls.get(box);
   if (delayModal) controls.delete(box);
   if (delayLink) links.shift();
-  assert.ok(amount.begin({ row, name: "指定席A", radio, button: { control: radio } }, seat));
+  if (fromList) notice.visible = false;
+  else assert.ok(amount.begin({ row, name: row.name, radio, button: open }, seat));
   function redraw(index = 0) {
     const replacement = seatLink("1", index);
     controls.set(replacement.parentElement, {
@@ -148,6 +174,8 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   return {
     tick, runtime, input, caption, button, notice, amount, clicks, messages, reasons, link, links, radio, row,
     main, manager, logs, dialog, errorText, close, context, controls, modal, seat,
+    get delay() { return timer ? nextDelay : null; },
+    press(target) { handlers.get("pointerdown").callback({ type: "pointerdown", isTrusted: true, target }); },
     finishTransition(time) {
       now = time;
       notice.visible = false;
@@ -162,6 +190,79 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
   };
 }
 
+// 受付後の遷移から開始し、再試行も本番のワーカーと一覧の探索処理を通す。
+async function openSeatList() {
+  const page = seatPage({ fromList: true });
+  const { context, runtime, main, seat } = page;
+  const background = worker();
+  const { chrome, receive } = background;
+  background.context.Date = context.Date;
+  const tab = { id: 1, url: context.location.href };
+  const sender = { tab, url: tab.url, frameId: 0, documentId: "list" };
+  await chrome.storage.session.set({ 1: {
+    id: "watch", phase: "done", message: "受付済み",
+    seat: { step: "open", sourceDocumentId: "event", eventId: seat.eventId, reception: seat.reception, expiresAt: 30000 }
+  } });
+  let onMessage;
+  runtime.onMessage = { addListener(handler) { onMessage = handler; } };
+  runtime.sendMessage = message => new Promise(resolve => receive(message, sender, resolve));
+  chrome.tabs.get = async () => tab;
+  chrome.tabs.sendMessage = (id, message) => new Promise(resolve => onMessage(message, {}, resolve));
+  chrome.scripting = { executeScript: async ({ args }) => [{ result: await main.submitOneSeat(...args) }] };
+  context.performance = { getEntriesByType: () => [{ type: "navigate" }] };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "monitor.js"), "utf8"), context);
+  await new Promise(setImmediate);
+  page.state = async () => (await chrome.storage.session.get("1"))[1];
+  return page;
+}
+
+test("一覧からの再選択で、更新された席名・満席・注意事項の手動チェックを引き継ぐ", async () => {
+  for (const scenario of ["retry", "sold", "manual"]) {
+    const page = await openSeatList();
+    const { tick, clicks, notice, input, dialog, radio, row, state } = page;
+    const first = (await state()).seat;
+    assert.equal(first.name, "指定席A");
+    assert.equal(page.delay, 250);
+    if (scenario === "manual") {
+      page.press(input);
+      input.checked = true;
+    }
+    await tick(250);
+    await tick(500);
+    notice.visible = false;
+    await tick(750);
+    await tick(1150);
+    assert.equal(page.delay, 100);
+    await tick(1250);
+    assert.equal((await state()).seat.step, "result");
+    radio.checked = false;
+    row.name = "指定席B";
+    if (scenario === "sold") row.stock = "seat_none";
+    page.redraw();
+    dialog.visible = true;
+    await tick(1500);
+    await tick(1750);
+    assert.deepEqual(clicks, ["おまかせ", ...(scenario === "manual" ? [] : ["確認"]), "次へ", "1席", "閉じる",
+      ...(scenario === "retry" ? ["おまかせ"] : [])]);
+    const next = await state();
+    if (scenario === "retry") {
+      assert.equal(next.seat.name, "指定席B");
+      assert.equal(next.seat.expiresAt, first.expiresAt);
+      assert.notEqual(next.seat.token, first.token);
+      await tick(2000);
+      notice.visible = false;
+      await tick(2250);
+      await tick(2750);
+      assert.deepEqual(clicks.slice(-2), ["次へ", "1席"]);
+      assert.equal((await state()).seat.step, "result");
+    } else {
+      assert.equal(next.seat, null);
+      assert.equal(page.delay, null);
+      assert.match(next.message, scenario === "manual" ? /手動操作/ : /通常席/);
+    }
+  }
+});
+
 async function submittedPage() {
   const page = seatPage();
   page.notice.visible = false;
@@ -171,6 +272,22 @@ async function submittedPage() {
   page.dialog.visible = true;
   return page;
 }
+
+test("送信先の解析は判定ごとに一度だけ行い、クリック直前には再確認する", async () => {
+  const { context, tick, notice, clicks } = seatPage();
+  const parse = context.seatPostBackTarget;
+  let calls = 0;
+  context.seatPostBackTarget = href => {
+    calls++;
+    return parse(href);
+  };
+  notice.visible = false;
+  await tick(250);
+  assert.equal(calls, 1);
+  await tick(750);
+  assert.equal(calls, 3);
+  assert.deepEqual(clicks, ["1席"]);
+});
 
 test("指定のエラーを閉じ、通信完了と非表示を確認してから再び注意事項と新しい1席を選択する", async () => {
   const page = await submittedPage();
@@ -252,7 +369,6 @@ test("エラーの背後に残る席数画面は、自動で開いた同じ席�
   for (const same of [true, false]) {
     const page = await submittedPage();
     const { radio, modal, controls, context, amount, clicks, messages } = page;
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "seat-selection.js"), "utf8"), context);
     const control = { id: same ? "modal_close_11" : "modal_close_12", parentElement: radio.parentElement, matches: () => true };
     modal.parentElement = {};
     controls.set(modal.parentElement, { ":scope > label.close_label_black[for]": {
@@ -555,12 +671,14 @@ test("定期確認の間に演出が終わった場合、その時刻から500�
 });
 
 test("別の通信が終わったら同じ1席だけを押し、待機中のログを繰り返さない", async () => {
-  const { notice, manager, tick, clicks, runtime, logs } = seatPage({ rowIndex: 3 });
+  const page = seatPage({ rowIndex: 3 });
+  const { notice, manager, tick, clicks, runtime, logs } = page;
   notice.visible = false;
   manager.get_isInAsyncPostBack = () => true;
   await tick(250);
   await tick(750);
   assert.equal(runtime.result.busy, true);
+  assert.equal(page.delay, 500);
   await tick(1250);
   await tick(1750);
   assert.deepEqual(clicks, []);

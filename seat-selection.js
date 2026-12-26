@@ -1,5 +1,5 @@
 const seatSelection = (() => {
-  const { label, only, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
+  const { label, normalize, only, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
   let activating;
 
   // ラベルを押すと、対応するラジオボタンにも信頼済みの click と change が届く。
@@ -45,7 +45,7 @@ const seatSelection = (() => {
   function firstSeat(seat) {
     if (window !== window.top || !isSeatDestination(seat, location.href) ||
         document.querySelector("input.modal_open:checked") || blocked() ||
-        loggedIn(label(document.body)) === false) return null;
+        loggedIn() === false) return null;
     const list = only(document, "ul.seat_list.seat_kind_select");
     if (!list) return null;
     // 席数選択用の入れ子の li は探索しない。
@@ -70,6 +70,47 @@ const seatSelection = (() => {
     return { clicked: true, ...current };
   }
 
+  function sameSeat({ row, radio, radioId, button, name }) {
+    return row.isConnected && radio.id === radioId && radio.checked && radio.closest("li") === row &&
+      button.control === radio && only(document, "input.modal_open:checked") === radio &&
+      eligibleName(row) === name;
+  }
+
+  function amountPanel(radio) {
+    const modal = only(radio.parentElement, ":scope > .entry_modal > .modal_wrap > .modal_content");
+    const notice = modal && only(modal, ':scope > [x-data="confirmPopup"] > .page_popup');
+    return { modal, notice };
+  }
+
+  // 初回とクリック直前には別々に読み取る。各回の中では表示と送信先の解析結果を共有する。
+  function oneSeatLink(modal) {
+    const panel = modal && only(modal, ":scope > .seat_select_modal");
+    const heading = panel && only(panel, ":scope > h3");
+    if (!heading || normalize(heading.textContent) !== "おまかせ席選択") return {};
+    const list = only(panel, ".seat_select > ul.seat_select_li");
+    if (!list) return {};
+    let match;
+    for (const link of list.querySelectorAll(":scope > li > a")) {
+      const text = normalize(link.textContent);
+      if (text !== "1席") continue;
+      if (match) return { error: "「1席」が複数あり、選択先を特定できません。" };
+      match = { link, text };
+    }
+    if (!match) return {};
+    const href = match.link.getAttribute("href");
+    return { ...match, href, destination: seatPostBackTarget(href) };
+  }
+
+  // サイトはログアウトなどにも同じダイアログを使う。指定の文言だけを対象にする。
+  function retryButton(dialog) {
+    const content = only(dialog, "#messageDialogContent");
+    const button = only(dialog, "#messageDialogCloseButton");
+    if (!visible(content) || label(content) !== SEAT_UNAVAILABLE_MESSAGE || !visible(button) ||
+        !button.matches('button[type="button"]') || label(button) !== "閉じる" ||
+        disabled(button) || !hitTest(button)) return null;
+    return button;
+  }
+
   // 一覧が差し替わらず、送信した席数画面が残っているときだけ、同じ行の閉じるラベルを押す。
   function closePrevious({ row, radio, radioId, modal }) {
     if (only(document, "input.modal_open:checked") !== radio || radio.id !== radioId ||
@@ -84,5 +125,8 @@ const seatSelection = (() => {
     return control.checked && !radio.checked;
   }
 
-  return { openFirstSeat, eligibleName, closePrevious, get activating() { return activating; } };
+  return {
+    openFirstSeat, eligibleName, sameSeat, amountPanel, oneSeatLink, retryButton, closePrevious,
+    get activating() { return activating; }
+  };
 })();

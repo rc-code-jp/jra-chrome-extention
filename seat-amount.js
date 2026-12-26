@@ -1,10 +1,7 @@
 // 自動で開いた行とモーダルを保持し、別の行や開き直した画面には引き継がない。
 const seatAmount = (() => {
-  const { only, normalize, label, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
-  const modalSelector = ":scope > .entry_modal > .modal_wrap > .modal_content";
-  const noticeSelector = ':scope > [x-data="confirmPopup"] > .page_popup';
-  const settling = "注意事項が閉じたため0.5秒待機します。";
-  const unavailable = "指定された公演は購入することができません。";
+  const { only, label, visible, disabled, blocked, loggedIn, hitTest } = jraPage;
+  const settling = `注意事項が閉じたため${formatDuration(SEAT_NOTICE_SETTLE_MS)}待機します。`;
   let pending;
   let timer;
 
@@ -16,6 +13,11 @@ const seatAmount = (() => {
     const prefix = `[JRA 1席] ${formatLocalTime(now)} ${target.radioId} +${now - target.beganAt}ms`;
     if (warning) console.warn(prefix, message);
     else console.info(prefix, message);
+  }
+
+  // 古い画面のタイマーや通信応答から、新しい試行を進めない。
+  function schedule(target, delay = SEAT_POLL_MS) {
+    if (pending === target) timer = setTimeout(() => check(target), delay);
   }
 
   function cancel() {
@@ -36,58 +38,39 @@ const seatAmount = (() => {
       visible(document.querySelector('[role="status"] > .close-when-bfc'));
   }
 
-  function sameSeat({ row, radio, radioId, button, name }) {
-    return row.isConnected && radio.id === radioId && radio.checked && radio.closest("li") === row &&
-      button.control === radio && only(document, "input.modal_open:checked") === radio &&
-      seatSelection.eligibleName(row) === name;
-  }
-
-  function oneSeatLinks(modal) {
-    const panel = only(modal, ":scope > .seat_select_modal");
-    const heading = panel && only(panel, ":scope > h3");
-    if (!heading || normalize(heading.textContent) !== "おまかせ席選択") return [];
-    const list = only(panel, ".seat_select > ul.seat_select_li");
-    if (!list) return [];
-    return [...list.querySelectorAll(":scope > li > a")].filter(link => normalize(link.textContent) === "1席");
-  }
-
   function resolveLink(target) {
-    const links = oneSeatLinks(target.modal);
-    if (links.length > 1) return { error: "「1席」が複数あり、選択先を特定できません。" };
-    const [link] = links;
+    const { link, text, href, destination, error } = seatSelection.oneSeatLink(target.modal);
+    if (error) return { error };
     if (!link?.isConnected) return {};
-    const href = link.getAttribute("href");
     if (link.matches("[onclick], [download], [target], [ping]") || document.querySelector("base[target]")) {
       return { error: "「1席」のリンクに想定外の動作が指定されています。" };
     }
     // 再描画時も最初の送信先を保持し、リンクと席数の両方がそろうまで待つ。
     if (!href) return {};
-    const destination = seatPostBackTarget(href);
     if (target.destination && target.destination !== destination) return { error: "「1席」の送信先が変わりました。" };
     if (!destination) return { error: "「1席」の送信先を確認できません。" };
     target.destination ??= destination;
     const amount = only(link.parentElement, ':scope > input[type="hidden"][name$="$HdnAmount"]');
     if (!amount || amount.disabled) return {};
-    if (!isOneSeatLink({
-      text: normalize(link.textContent), value: amount.value, radioId: target.radioId, name: amount.name, href
-    })) return { error: "「1席」の席数または送信先が一致しません。" };
+    if (!isOneSeatLink({ text, value: amount.value, radioId: target.radioId, name: amount.name, destination })) {
+      return { error: "「1席」の席数または送信先が一致しません。" };
+    }
     return { link };
   }
 
   function amountState(target, confirming = false) {
     const { seat, row, radio } = target;
     if (Date.now() >= seat.expiresAt) return { error: "「1席」の選択が時間切れになりました。" };
-    if (!isSeatDestination(seat, location.href) || !sameSeat(target)) {
+    if (!isSeatDestination(seat, location.href) || !seatSelection.sameSeat(target)) {
       return { error: "選択した席種または空席状況が変わりました。" };
     }
-    const modal = only(radio.parentElement, modalSelector);
+    const { modal, notice } = seatSelection.amountPanel(radio);
     target.modal ??= modal;
     if (!target.modal) return { status: "wait", reason: "席数選択画面の表示待ち" };
     if (target.modal !== modal || !modal.isConnected || modal.closest("li") !== row) {
       return { error: "席数選択画面が閉じられたか、別の画面に変わりました。" };
     }
     // 同じ席種のモーダル内で複数の注意事項が順に表示される場合もある。
-    const notice = only(modal, noticeSelector);
     target.notice = notice;
     const { link, error } = resolveLink(target);
     if (error) return { error };
@@ -95,6 +78,20 @@ const seatAmount = (() => {
       target.detected = true;
       trace(target, "「1席」を検出し、席種・席数・送信先の一致を確認しました。");
     }
+    const waiting = noticeState(target, confirming);
+    if (waiting) return waiting;
+    if (busy()) {
+      return { status: "busy", reason: "サイトの処理中表示が消えるまで待機します。" };
+    }
+    if (!link || !visible(modal) || !visible(link)) return { status: "wait", reason: "「1席」の表示待ち" };
+    if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
+    if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
+    if (loggedIn() === false) return { error: "ログイン状態を確認できません。" };
+    return disabled(link) ? { status: "wait", reason: "「1席」が有効になるまで待機します。" } : { status: "ready", link };
+  }
+
+  function noticeState(target, confirming) {
+    const { notice } = target;
     // 「1席」は注意事項の背後にもある。is_show が外れた後も閉じる演出が終わるまで待つ。
     if (confirming || notice?.classList.contains("is_show") || visible(notice)) {
       target.closedAt = null;
@@ -106,102 +103,79 @@ const seatAmount = (() => {
       target.closedAt ??= Date.now();
       const remaining = target.closedAt + SEAT_NOTICE_SETTLE_MS - Date.now();
       if (remaining > 0) return {
-        status: "wait", reason: settling, delay: Math.min(250, remaining)
+        status: "wait", reason: settling, delay: Math.min(SEAT_POLL_MS, remaining)
       };
     }
-    if (busy()) {
-      return { status: "busy", reason: "サイトの処理中表示が消えるまで待機します。" };
-    }
-    if (!link || !visible(modal) || !visible(link)) return { status: "wait", reason: "「1席」の表示待ち" };
-    if (label(link) !== "1席") return { error: "ボタンの表示が「1席」と一致しません。" };
-    if (blocked()) return { error: "席数選択画面に別の画面が重なっています。" };
-    if (loggedIn(label(document.body)) === false) return { error: "ログイン状態を確認できません。" };
-    return disabled(link) ? { status: "wait", reason: "「1席」が有効になるまで待機します。" } : { status: "ready", link };
   }
 
-  function waitForNotice(target) {
-    target.noticeSince ??= Date.now();
-    if (!target.noticeWaiting && Date.now() - target.noticeSince >= SEAT_NOTICE_WAIT_MS) {
-      target.noticeWaiting = true;
-      extensionContext.send({ type: "noticeWaiting", token: target.seat.token }).catch(() => {});
-    }
+  // 同じ待機理由をポップアップへ何度も送らない。
+  function reportWait(target, type) {
+    if (target.reported.has(type)) return;
+    target.reported.add(type);
+    extensionContext.send({ type, token: target.seat.token }).catch(() => {});
   }
 
-  // サイトはログアウトなどにも同じダイアログを使う。自動送信後に表示された指定の文言だけを閉じる。
-  function retryButton(dialog) {
-    const content = only(dialog, "#messageDialogContent");
-    const button = only(dialog, "#messageDialogCloseButton");
-    if (!visible(content) || label(content) !== unavailable || !visible(button) ||
-        !button.matches('button[type="button"]') || label(button) !== "閉じる" ||
-        disabled(button) || !hitTest(button)) return null;
-    return button;
-  }
-
+  // 送信後は結果待ち、エラーを閉じた後、元のモーダルを閉じた後、再試行依頼の順に進む。
   async function checkResult(target) {
     const { seat } = target;
     if (Date.now() >= seat.expiresAt) return stop("「1席」の結果待ちの期限が切れました。");
     if (!isSeatDestination(seat, location.href)) return cancel();
-    if (busy()) {
-      timer = setTimeout(check, 250);
-      return;
-    }
+    if (busy()) return schedule(target);
     const dialog = only(document, "#messageDialog");
-    if (blocked(dialog) || loggedIn(label(document.body)) === false) {
+    if (blocked(dialog) || loggedIn() === false) {
       return stop("別の画面またはログアウトを検出したため、再試行を中止しました。");
     }
     if (visible(dialog)) {
-      if (target.closedError) return stop("エラー画面が閉じなかったため再試行を中止しました。");
-      const button = retryButton(dialog);
+      if (target.phase !== "result") return stop("エラー画面が閉じなかったため再試行を中止しました。");
+      const button = seatSelection.retryButton(dialog);
       if (!button) return stop("対象のエラーと「閉じる」を確認できないため、画面をそのまま残しました。");
-      target.closedError = true;
+      target.phase = "closingError";
       trace(target, "購入できない旨のエラーを閉じ、座席一覧の更新を待ちます。");
       button.click();
-    } else if (target.closedError && document.querySelector("input.modal_open:checked")) {
-      if (target.closedModal || !seatSelection.closePrevious(target)) {
+      return schedule(target);
+    }
+    if (target.phase === "result") return schedule(target);
+    if (document.querySelector("input.modal_open:checked")) {
+      if (target.phase !== "closingError" || !seatSelection.closePrevious(target)) {
         return stop("元の席数選択画面を閉じられないため、再試行を中止しました。");
       }
-      target.closedModal = true;
+      target.phase = "closingModal";
       trace(target, "元の席数選択画面を閉じました。");
-    } else if (target.closedError) {
-      // 後続の画面遷移や通信がなく、閉じる操作が反映された場合だけ一覧を選び直す。
-      target.retrying = true;
-      trace(target, "最新の空席から「おまかせ席選択」をやり直します。");
-      await extensionContext.send({ type: "retrySeat", token: seat.token });
-      if (pending === target) cancel();
-      return;
+      return schedule(target);
     }
-    if (pending === target) timer = setTimeout(check, 250);
+    // 後続の画面遷移や通信がなく、閉じる操作が反映された場合だけ一覧を選び直す。
+    target.phase = "retrying";
+    trace(target, "最新の空席から「おまかせ席選択」をやり直します。");
+    await extensionContext.send({ type: "retrySeat", token: seat.token });
+    if (pending === target) cancel();
   }
 
   function takeRetry(token) {
-    if (!pending?.retrying || pending.seat.token !== token || busy() || blocked() ||
+    if (pending?.phase !== "retrying" || pending.seat.token !== token || busy() || blocked() ||
         !isSeatDestination(pending.seat, location.href) || Date.now() >= pending.seat.expiresAt) return false;
     cancel();
     return true;
   }
 
-  async function check() {
-    const target = pending;
-    if (!target) return;
+  async function check(target) {
+    if (pending !== target) return;
     if (!extensionContext.active()) {
       trace(target, "拡張機能が無効になったため中止しました。", true);
       return cancel();
     }
     try {
-      if (target.submitted) return await checkResult(target);
+      if (target.phase !== "amount") return await checkResult(target);
       const confirming = confirmationModals.check();
       if (pending !== target) return;
-      const { status, link, error, reason, delay = 250 } = amountState(target, confirming);
+      const { status, link, error, reason, delay } = amountState(target, confirming);
       if (error) return stop(error);
       if (status === "notice") {
         trace(target, "注意事項が完全に閉じるまで待機します。");
-        waitForNotice(target);
+        target.noticeSince ??= Date.now();
+        if (Date.now() - target.noticeSince >= SEAT_NOTICE_WAIT_MS) reportWait(target, "noticeWaiting");
       } else if (status === "busy") {
         trace(target, reason);
-        if (!target.progressReported) {
-          target.progressReported = true;
-          extensionContext.send({ type: "siteBusy", token: target.seat.token }).catch(() => {});
-        }
+        reportWait(target, "siteBusy");
       } else if (status === "ready") {
         link.scrollIntoView({ block: "center", behavior: "instant" });
         if (hitTest(link)) return await requestClick(target);
@@ -209,7 +183,7 @@ const seatAmount = (() => {
       } else {
         trace(target, reason);
       }
-      if (pending === target) timer = setTimeout(check, delay);
+      schedule(target, delay);
     } catch {
       if (pending === target) stop("席数選択画面の確認中にエラーが発生しました。");
     }
@@ -218,14 +192,15 @@ const seatAmount = (() => {
   function begin(opened, seat) {
     const { radio } = opened;
     if (pending || !radio.checked) return false;
-    const modal = only(radio.parentElement, modalSelector);
-    const notice = modal && only(modal, noticeSelector);
-    const links = modal ? oneSeatLinks(modal) : [];
-    const destination = links.length === 1 ? seatPostBackTarget(links[0].getAttribute("href")) : undefined;
-    pending = { ...opened, seat, modal, notice, radioId: radio.id, destination, beganAt: Date.now() };
+    const { modal, notice } = seatSelection.amountPanel(radio);
+    const { destination } = seatSelection.oneSeatLink(modal);
+    pending = {
+      ...opened, seat, modal, notice, radioId: radio.id, destination,
+      phase: "amount", beganAt: Date.now(), reported: new Set()
+    };
     trace(pending, "自動で開いた席の確認を開始しました。エリアは変更しません。");
     if (notice) pending.closedAt = null;
-    timer = setTimeout(check, 250);
+    schedule(pending);
     return true;
   }
 
@@ -250,7 +225,7 @@ const seatAmount = (() => {
         document.dispatchEvent(new CustomEvent(reply, { detail: reason }));
         return;
       }
-      target.submitted = true;
+      target.phase = "result";
       target.notice = null;
       trace(target, "クリック直前の再確認を通過しました。");
       current.link.dispatchEvent(new CustomEvent(reply, { detail: target.destination }));
@@ -268,17 +243,15 @@ const seatAmount = (() => {
       document.removeEventListener(requestId, respond);
     }
     // ページ側が要素を受け取る前に処理中と返した場合だけ、元の期限内で再確認する。
-    if (pending === target && !target.submitted && result?.busy) {
+    if (pending === target && target.phase === "amount" && result?.busy) {
       target.siteBusy = true;
       trace(target, "サイトの別の通信が完了するまで待機します。");
-      timer = setTimeout(check, 500);
-      return;
+      return schedule(target, SEAT_BUSY_RECHECK_MS);
     }
     if (result?.message || result?.error) trace(target, result.message || result.error, !result.started);
     else if (!result) trace(target, "拡張機能から結果が届きませんでした。再送しません。", true);
-    if (pending === target && target.submitted && ["request", "progress"].includes(result?.started)) {
-      timer = setTimeout(check, 250);
-      return;
+    if (pending === target && target.phase === "result" && ["request", "progress"].includes(result?.started)) {
+      return schedule(target);
     }
     if (pending === target) cancel();
   }
@@ -293,7 +266,7 @@ const seatAmount = (() => {
     if (!pending.notice?.contains(event.target)) stop();
   }
   document.addEventListener("change", userAction, true);
-  // 0.25秒ごとの確認の合間に閉じた場合も、演出の終了時刻から0.5秒を計る。
+  // 定期確認の合間に閉じた場合も、演出の終了時刻から待ち時間を計る。
   document.addEventListener("transitionend", ({ target }) => {
     if (pending?.notice === target && pending.closedAt == null && !target.classList.contains("is_show") && !visible(target)) {
       pending.closedAt = Date.now();

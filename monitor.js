@@ -122,7 +122,13 @@
   function onUserAction(event) {
     if (!event.isTrusted || event.button === 2 || ticketAlert.isTarget(event)) return;
     if (event.type === "click" && event.target === seatSelection.activating) return;
+    // 一覧を開き直す条件と、開いている席の操作を止める条件は異なる。
+    // 注意事項の手動チェックや通常のキー入力も、次に席を開く際には手動操作として扱う。
     userInteracted = true;
+    if (event.type === "keydown") {
+      if (["Enter", " ", "Escape"].includes(event.key)) seatAmount.userAction(event);
+      return;
+    }
     seatAmount.userAction(event);
     const control = event.target.closest?.('a, button, [role="button"], [onclick], input[type="submit"], input[type="button"]');
     if (control && (control.innerText || control.value || "").replace(/\s+/g, "") === "ログアウト") {
@@ -142,13 +148,9 @@
     }, state.eventId);
     report(state, target ? "manual" : "error", "発売スケジュールの手動操作を検出したため停止しました。").catch(() => {});
   }
-  document.addEventListener("pointerdown", onUserAction, true);
-  document.addEventListener("click", onUserAction, true);
-  document.addEventListener("keydown", event => {
-    if (ticketAlert.isTarget(event)) return;
-    if (event.isTrusted) userInteracted = true;
-    if (["Enter", " ", "Escape"].includes(event.key)) seatAmount.userAction(event);
-  }, true);
+  for (const type of ["pointerdown", "click", "keydown"]) {
+    document.addEventListener(type, onUserAction, true);
+  }
 
   function openSeat(message, respond, current) {
     if (current !== generation || !extensionContext.active() || userInteracted) {

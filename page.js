@@ -13,7 +13,7 @@ const jraPage = (() => {
       node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   }
 
-  function loggedIn(page) {
+  function loggedIn(page = label(document.body)) {
     if (/ログアウト(しました|されました)|再(度)?ログイン|ログイン(して(ください|下さい)|が必要|画面|の有効期限|状態(が|を)(解除|終了))|セッション(が|の)?(切れ|終了|タイムアウト|有効期限)|タイムアウトしました/.test(page)) {
       return false;
     }
@@ -22,12 +22,14 @@ const jraPage = (() => {
     );
     let logout = false;
     for (const control of controls) {
-      if (!visible(control)) continue;
-      if (control.type === "password") return false;
+      // 座席一覧には多数のリンクがある。表示位置を調べるのはログイン判定に使う要素だけにする。
       const text = control.matches('input[type="button"], input[type="submit"]')
         ? normalize(control.value) : label(control);
-      if (/^(ログイン|ログインする|ログインはこちら)$/.test(text)) return false;
-      if (text === "ログアウト") logout = true;
+      if (control.type === "password" || /^(ログイン|ログインする|ログインはこちら)$/.test(text)) {
+        if (visible(control)) return false;
+      } else if (!logout && text === "ログアウト") {
+        logout = visible(control);
+      }
     }
     // 座席一覧にはログイン表示がない場合もある。明示的なログアウトとは区別する。
     return logout ? true : null;

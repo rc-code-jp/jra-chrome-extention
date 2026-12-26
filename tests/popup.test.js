@@ -177,6 +177,7 @@ test("サイトの処理待ちと中止ボタンを表示し、待機中も操�
     url: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${eventId}`
   });
   assert.equal(ui.status.textContent, "サイトの処理待ち");
+  assert.match(ui.note.textContent, /10秒たっても/);
   assert.equal(ui.toggle.textContent, "席数の自動選択を中止");
   assert.equal(ui.toggle.disabled, false);
   await ui.toggle.click();
@@ -188,11 +189,19 @@ test("「1席」の結果待ちを表示し、別タブからでも再試行を�
   const ui = await openPopup({ states: { 2: { ...previous, seat } } });
   assert.equal(ui.status.textContent, "「1席」の結果待ち");
   assert.match(ui.note.textContent, /指定された公演は購入することができません。/);
+  assert.match(ui.note.textContent, /最大2分間/);
   assert.equal(ui.toggle.textContent, "再試行を中止");
   assert.equal(ui.toggle.disabled, false);
   await ui.toggle.click();
   assert.deepEqual(ui.commands, ["cancelAmount"]);
   assert.equal((await ui.states())[2].seat, null);
+});
+
+test("注意事項の確認待ちには、閉じた後の待ち時間を秒で案内する", async () => {
+  const seat = { step: "amount", noticeWaiting: true, eventId, expiresAt: Date.now() + 60_000 };
+  const ui = await openPopup({ states: { 1: { id: "notice", phase: "done", seat } } });
+  assert.equal(ui.status.textContent, "注意事項の確認待ち");
+  assert.match(ui.note.textContent, /閉じてから0\.5秒待ち/);
 });
 
 test("監視終了後は通知の有無にかかわらず確認モーダルを常時閉じると案内する", async () => {
