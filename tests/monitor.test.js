@@ -106,7 +106,7 @@ async function monitorPage(startAt = 0, { resume = true, available = false, cove
   };
 }
 
-test("監視開始時は古い画面を判定せず、01秒を待たずに一度だけ更新する", async () => {
+test("監視開始時は古い画面を判定せず、次の定期更新を待たずに一度だけ更新する", async () => {
   const page = await monitorPage(32_456, { resume: false });
   assert.equal(page.command("start").ok, true);
   assert.equal(page.command("start").ok, false);
@@ -122,7 +122,7 @@ test("更新が遅れたときは実際の再読み込み時刻をミリ秒ま�
   await page.tick();
   assert.deepEqual(page.logs, []);
   await page.tick(42);
-  assert.deepEqual(page.logs, ["[JRA 更新] 09:08:07.042 ページを再読み込みします。"]);
+  assert.deepEqual(page.logs, ["[JRA 更新] 09:08:10.042 ページを再読み込みします。"]);
 });
 
 test("受付の検出とクリック実行を別々の時刻で記録し、ワーカーにも同じ時刻を返す", async () => {
@@ -164,18 +164,20 @@ test("受付の手動クリックを一度だけ報告し、その後の自動�
   page.assertStopped();
 });
 
-test("満席なら端末の時計で次の01秒または07秒に更新の許可を受けて一度だけ再読み込みする", async () => {
+test("満席なら毎分00秒・05秒・10秒のうち次の時刻に許可を受けて一度だけ再読み込みする", async () => {
   for (const [startAt, expected] of [
-    [0, 1_000],
-    [100, 1_000],
-    [1_000, 7_000],
-    [1_001, 7_000],
-    [6_100, 7_000],
-    [7_000, 61_000],
-    [7_001, 61_000],
-    [32_456, 61_000],
-    [62_200, 67_000],
-    [3_599_900, 3_601_000]
+    [0, 5_000],
+    [100, 5_000],
+    [4_100, 5_000],
+    [5_000, 10_000],
+    [5_001, 10_000],
+    [9_100, 10_000],
+    [10_000, 60_000],
+    [10_001, 60_000],
+    [32_456, 60_000],
+    [60_000, 65_000],
+    [62_200, 65_000],
+    [3_599_000, 3_600_000]
   ]) {
     const page = await monitorPage(startAt);
     assert.equal(page.reloads, 0);
@@ -189,8 +191,8 @@ test("満席なら端末の時計で次の01秒または07秒に更新の許可�
   }
 });
 
-test("初回の画面確認が01秒台か07秒台に終われば、その秒のうちに更新する", async () => {
-  for (const startAt of [900, 6_900]) {
+test("初回の画面確認が00秒台・05秒台・10秒台に終われば、その秒のうちに更新する", async () => {
+  for (const startAt of [59_900, 4_900, 9_900]) {
     const page = await monitorPage(startAt);
     await page.tick();
     const checkedAt = page.now;
@@ -200,11 +202,14 @@ test("初回の画面確認が01秒台か07秒台に終われば、その秒の�
   }
 });
 
-test("初回の画面確認が01秒台を過ぎたら同じ分の07秒、07秒台も過ぎたら翌分の01秒に更新する", async () => {
+test("初回の画面確認中に過ぎた更新時刻を飛ばし、10秒台を過ぎたら翌分の00秒に更新する", async () => {
   for (const [checkedAt, expected] of [
-    [2_000, 7_000],
-    [7_500, 7_500],
-    [8_000, 61_000]
+    [1_000, 5_000],
+    [6_000, 10_000],
+    [10_500, 10_500],
+    [11_000, 60_000],
+    [60_500, 60_500],
+    [61_000, 65_000]
   ]) {
     const page = await monitorPage(0);
     await page.tick(checkedAt - 800);

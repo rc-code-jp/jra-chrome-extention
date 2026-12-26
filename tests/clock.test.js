@@ -53,20 +53,22 @@ function clockPage() {
   };
 }
 
-test("監視開始前からクリックを遮らずに時計を表示し、遅延後も01秒・07秒を強調する", () => {
+test("監視開始前からクリックを遮らずに時計を表示し、遅延後も00秒・05秒・10秒を強調する", () => {
   const page = clockPage();
   assert.match(page.root.innerHTML, /pointer-events: none/);
   page.check("09:59:59");
   page.tick(200);
-  page.check("10:00:00");
+  page.check("10:00:00", true);
   page.tick(1000, 350);
-  page.check("10:00:01", true);
+  page.check("10:00:01");
   page.tick(650);
   page.check("10:00:02");
-  page.tick(1000, 4000);
-  page.check("10:00:07", true);
+  page.tick(1000, 2000);
+  page.check("10:00:05", true);
   page.tick(1000);
-  page.check("10:00:08");
+  page.check("10:00:06");
+  page.tick(1000, 3000);
+  page.check("10:00:10", true);
 });
 
 test("タブの再表示や履歴からの復帰時に時計を即座に合わせ、タイマーを重複させない", () => {
@@ -74,15 +76,15 @@ test("タブの再表示や履歴からの復帰時に時計を即座に合わ�
   page.document.hidden = true;
   page.listeners.visibilitychange();
   assert.equal(page.timers.size, 0);
-  page.advance(7200);
+  page.advance(5200);
   page.document.hidden = false;
   page.listeners.visibilitychange();
-  page.check("10:00:07", true);
+  page.check("10:00:05", true);
   page.listeners.pagehide();
   assert.equal(page.timers.size, 0);
-  page.advance(3200);
+  page.advance(5200);
   page.listeners.pageshow({ persisted: true });
-  page.check("10:00:10");
+  page.check("10:00:10", true);
   page.listeners.visibilitychange();
   page.tick(800);
   page.check("10:00:11");
