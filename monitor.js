@@ -61,7 +61,9 @@
       const sale = inspectJraSale(state.eventId);
       if (sale.error) return interrupt(state, sale.error);
       if (sale.button) {
-        candidate = sale;
+        const foundAt = Date.now();
+        candidate = { ...sale, foundAt };
+        console.info("[JRA 受付]", formatLocalTime(foundAt), "「受付中」を検出しました。");
         await report(state, "found");
         if (watch === state) cancel();
         return;
@@ -85,6 +87,7 @@
         const next = Math.max(deadline, nextRefreshAt(now - 1_000));
         timer = setTimeout(() => inspect(state), Math.max(0, next - now));
       } else {
+        console.info("[JRA 更新]", formatLocalTime(Date.now()), "ページを再読み込みします。");
         location.reload();
         timer = setTimeout(() => interrupt(state, "ページを更新できませんでした。"), 15_000);
       }
@@ -108,9 +111,11 @@
       return { error: "クリック直前に画面が変わったため、操作を中止しました。" };
     }
     if (!jraPage.hitTest(sale.button)) return { error: "ボタンに別の要素が重なっています。" };
-    if (Date.now() >= expiresAt) return { error: "クリック許可の期限が切れました。" };
+    const clickedAt = Date.now();
+    if (clickedAt >= expiresAt) return { error: "クリック許可の期限が切れました。" };
     sale.button.click();
-    return { clicked: true, href: sale.href };
+    console.info("[JRA 受付]", formatLocalTime(clickedAt), "「受付中」をクリックしました。");
+    return { clicked: true, href: sale.href, foundAt: expected.foundAt, clickedAt };
   }
 
   // ページがすぐ遷移しない手動クリックも、自動操作より優先する。

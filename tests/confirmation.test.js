@@ -89,7 +89,7 @@ async function confirmationPage({ monitoring = false, opening = false } = {}) {
     document, window, chrome: { runtime },
     location: { href: monitoring ? `https://jra-tickets.jp/EventDetail.aspx?event=${state.eventId}` : "https://jra-tickets.jp/Other.aspx" },
     performance: { getEntriesByType: () => [{ type: "navigate" }] },
-    getComputedStyle: () => ({}), Date: { now: () => now },
+    getComputedStyle: () => ({}), Date: class extends Date { static now() { return now; } },
     requestAnimationFrame(callback) { frame = callback; },
     MutationObserver: class { constructor(callback) { observed = callback; } observe() {} },
     setTimeout(callback, ms) { const timer = { callback, ms }; timers.add(timer); return timer; },
@@ -98,7 +98,7 @@ async function confirmationPage({ monitoring = false, opening = false } = {}) {
     seatSelection: { openFirstSeat() { clicks.push("おまかせ"); return { clicked: true }; } },
     seatAmount: { cancel() {}, begin() { return true; }, userAction() {} }
   });
-  for (const file of ["settings.js", "policy.js", "page.js", "page-alert.js", "content.js", "monitor.js"]) {
+  for (const file of ["settings.js", "extension-context.js", "policy.js", "page.js", "page-alert.js", "content.js", "monitor.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
   }
   await new Promise(setImmediate);

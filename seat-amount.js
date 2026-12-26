@@ -11,7 +11,8 @@ const seatAmount = (() => {
   function trace(target, message, warning = false) {
     if (target.lastLog === message) return;
     target.lastLog = message;
-    const prefix = `[JRA 1席] ${target.radioId} +${Date.now() - target.beganAt}ms`;
+    const now = Date.now();
+    const prefix = `[JRA 1席] ${formatLocalTime(now)} ${target.radioId} +${now - target.beganAt}ms`;
     if (warning) console.warn(prefix, message);
     else console.info(prefix, message);
   }

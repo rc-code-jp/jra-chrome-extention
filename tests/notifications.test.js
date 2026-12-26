@@ -41,7 +41,7 @@ test("テスト通知で選択中のタブに見本を送り、対象ページ�
 });
 
 // ポップアップを閉じてから受付を検出し、同じタブの座席一覧に遷移する。
-async function startMonitor() {
+async function startMonitor(timing = {}) {
   const background = worker();
   const { chrome, receive } = background;
   const eventId = "202611120000009038";
@@ -63,7 +63,7 @@ async function startMonitor() {
     }
     if (message.type === "click") {
       tab.url = href;
-      return { clicked: true, href };
+      return { clicked: true, href, ...timing };
     }
     if (message.type === "openSeat") {
       token = message.amount.token;
@@ -110,6 +110,16 @@ function assertSingleNotification({ notices, sounds, pageAlerts }) {
   assert.match(pageAlerts[0].title, /残席発売/);
   assert.equal(pageAlerts[0].id, notices[0].id);
 }
+
+test("受付後のワーカーにはタブで計測した検出・クリック時刻だけを記録する", async () => {
+  const foundAt = new Date(2026, 11, 26, 12, 34, 7, 3).getTime();
+  const monitor = await startMonitor({ foundAt, clickedAt: foundAt + 25 });
+  const logs = [];
+  monitor.context.console = { info: (...args) => logs.push(args.join(" ")) };
+  await monitor.found();
+  assert.deepEqual(logs, ["[JRA 受付] ワーカー 検出 12:34:07.003 クリック 12:34:07.028"]);
+  assertSingleNotification(monitor);
+});
 
 test("受付を自分で押したら監視を停止し、遅れた検出報告でも自動操作を行わない", async () => {
   const { chrome, found, report, page, status, commands, notices, badges } = await startMonitor();

@@ -89,6 +89,11 @@ async function clickOnce(tabId, documentId, state) {
     type: "click", token, expiresAt: Date.now() + CLICK_TIMEOUT_MS
   }, documentId);
   if (result?.clicked) {
+    // ページ遷移後もワーカーで、タブ側の検出・クリック時刻を確認できるようにする。
+    if (Number.isFinite(result.foundAt) && Number.isFinite(result.clickedAt)) {
+      console.info("[JRA 受付] ワーカー", "検出", formatLocalTime(result.foundAt),
+        "クリック", formatLocalTime(result.clickedAt));
+    }
     const reception = receptionFromUrl(result.href, eventId);
     const seat = reception && !interrupted(id) ? {
       step: "open", eventId, reception, sourceDocumentId: documentId, expiresAt: Date.now() + SEAT_TRANSITION_TIMEOUT_MS

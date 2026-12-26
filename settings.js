@@ -10,3 +10,9 @@ const SEAT_AMOUNT_TIMEOUT_MS = 120_000;
 const SEAT_NOTICE_WAIT_MS = 10_000;
 // 閉じる演出が終わってから席数を選ぶまでの待ち時間。
 const SEAT_NOTICE_SETTLE_MS = 500;
+
+// 画面の時計とログは、更新判定と同じ端末の時刻で表示する。
+function formatLocalTime(timestamp) {
+  const date = new Date(timestamp);
+  return date.toTimeString().slice(0, 8) + "." + String(date.getMilliseconds()).padStart(3, "0");
+}

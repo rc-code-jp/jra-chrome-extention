@@ -4,12 +4,20 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-// 満席のページで、監視のタイマーと拡張機能の再読み込みを個別に進める。
-async function monitorPage(startAt = 0, { resume = true } = {}) {
+// 監視のタイマーと拡張機能の再読み込みを個別に進める。
+async function monitorPage(startAt = 0, { resume = true, available = false, covered = false } = {}) {
   const eventId = "202611130000009039";
   const state = { eventId, id: "watch", token: "token" };
   const messages = [];
+  const logs = [];
   const listeners = {};
+  let clicks = 0;
+  let result;
+  const button = {
+    isConnected: true, scrollIntoView() {}, contains: node => node === button,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 20, height: 20 }),
+    click() { clicks++; now += 50; }
+  };
   let timer;
   let now = startAt;
   let reloads = 0;
@@ -22,6 +30,10 @@ async function monitorPage(startAt = 0, { resume = true } = {}) {
       if (type === "ready") return Promise.resolve(resume
         ? { ok: true, watch: { ...state, phase: "checking" } }
         : { ok: true });
+      if (type === "found") {
+        now += 23;
+        listeners.message({ type: "click", ...state, expiresAt: now + 3_000 }, {}, reply => { result = reply; });
+      }
       return Promise.resolve({ ok: true });
     }
   };
@@ -29,9 +41,11 @@ async function monitorPage(startAt = 0, { resume = true } = {}) {
   window.top = window;
   const context = vm.createContext({
     window,
+    console: { info: (...args) => logs.push(args.join(" ")) },
     chrome: { runtime },
     document: {
       readyState: "complete", querySelectorAll: () => [],
+      elementsFromPoint: () => covered ? [{}, button] : [button],
       addEventListener(type, handler) { listeners[type] = handler; }
     },
     location: {
@@ -43,17 +57,22 @@ async function monitorPage(startAt = 0, { resume = true } = {}) {
     requestAnimationFrame() {},
     ticketAlert: { isTarget: () => false },
     seatAmount: { userAction() {} },
-    inspectJraSale() { inspections++; return { wait: "満席" }; },
-    Date: { now: () => now },
+    inspectJraSale() {
+      inspections++;
+      return available ? { button, href: "https://jra-tickets.jp/SeatKindSelect.aspx" } : { wait: "満席" };
+    },
+    Date: class extends Date { static now() { return now; } },
     setTimeout(callback, delay) { timer = { callback, delay }; },
     clearTimeout() { timer = null; }
   });
-  for (const file of ["settings.js", "policy.js", "page.js", "content.js", "monitor.js"]) {
+  for (const file of ["settings.js", "extension-context.js", "policy.js", "page.js", "content.js", "monitor.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
   }
   await new Promise(setImmediate);
   return {
-    runtime, messages,
+    runtime, messages, logs,
+    get clicks() { return clicks; },
+    get result() { return result; },
     command(type) {
       let response;
       listeners.message({ type, ...state, phase: "starting" }, {}, result => { response = result; });
@@ -96,6 +115,36 @@ test("監視開始時は古い画面を判定せず、01秒を待たずに一度
   assert.equal(page.inspections, 0);
   assert.equal(page.now, 32_456);
   assert.equal(page.reloads, 1);
+});
+
+test("更新が遅れたときは実際の再読み込み時刻をミリ秒まで記録する", async () => {
+  const page = await monitorPage(new Date(2026, 11, 26, 9, 8, 5).getTime());
+  await page.tick();
+  assert.deepEqual(page.logs, []);
+  await page.tick(42);
+  assert.deepEqual(page.logs, ["[JRA 更新] 09:08:07.042 ページを再読み込みします。"]);
+});
+
+test("受付の検出とクリック実行を別々の時刻で記録し、ワーカーにも同じ時刻を返す", async () => {
+  const start = new Date(2026, 11, 26, 23, 59, 59, 190).getTime();
+  const page = await monitorPage(start, { available: true });
+  await page.tick();
+  assert.equal(page.clicks, 1);
+  assert.equal(page.result.foundAt, start + 800);
+  assert.equal(page.result.clickedAt, start + 823);
+  assert.deepEqual(page.logs, [
+    "[JRA 受付] 23:59:59.990 「受付中」を検出しました。",
+    "[JRA 受付] 00:00:00.013 「受付中」をクリックしました。"
+  ]);
+});
+
+test("重なりで受付を押せなかったときは検出時刻だけを記録する", async () => {
+  const page = await monitorPage(0, { available: true, covered: true });
+  await page.tick();
+  assert.equal(page.clicks, 0);
+  assert.ok(page.result.error);
+  assert.equal(page.logs.length, 1);
+  assert.match(page.logs[0], /「受付中」を検出/);
 });
 
 test("開始時の更新許可を待っている間に停止したら再読み込みしない", async () => {

@@ -110,10 +110,10 @@ function seatPage({ delayLink = false, delayModal = false, rowIndex = 11 } = {})
     console, document, jraPage, crypto, CustomEvent, chrome: { runtime }, seatSelection: { eligibleName: item => item.name },
     location: { href: `https://jra-tickets.jp/SeatKindSelect.aspx?reception=0920&event=${seat.eventId}` },
     MutationObserver: class { observe() {} },
-    Date: { now: () => now },
+    Date: class extends Date { static now() { return now; } },
     setTimeout(callback) { timer = callback; }, clearTimeout() { timer = null; }
   });
-  for (const file of ["settings.js", "policy.js", "content.js", "seat-amount.js"]) {
+  for (const file of ["settings.js", "extension-context.js", "policy.js", "content.js", "seat-amount.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
   }
   const amount = vm.runInContext("seatAmount", context);
@@ -452,7 +452,7 @@ test("別の通信が終わったら同じ1席だけを押し、待機中のロ�
   await tick(2750);
   assert.equal(runtime.result.started, "request");
   assert.deepEqual(clicks, ["1席"]);
-  assert.ok(logs.some(entry => entry.includes("modal_open_3") && entry.includes("「1席」を検出")));
+  assert.ok(logs.some(entry => /\d\d:\d\d:00\.250 modal_open_3 \+250ms.*「1席」を検出/.test(entry)));
   assert.ok(logs.some(entry => entry.includes("click() を実行")));
   assert.ok(logs.some(entry => entry.includes("対象の非同期通信")));
   assert.ok(logs.every(entry => entry.includes("[JRA 1席]") && !entry.includes(runtime.requestId) &&

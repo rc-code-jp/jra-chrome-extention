@@ -46,6 +46,10 @@ const ticketAlert = (() => {
         .bell { display: none; }
         strong { font-size: 21px; }
       }
+      /* 右側の余白が時計より狭いときは、閉じるボタンを時計の下に置く。 */
+      @media (max-width: 1120px) {
+        :host { top: calc(max(8px, env(safe-area-inset-top)) + 44px); }
+      }
     </style>
     <div class="banner" lang="ja">
       <svg class="bell" viewBox="0 0 24 24" aria-hidden="true">
