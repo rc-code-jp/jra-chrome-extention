@@ -1,5 +1,5 @@
 // 定期更新は表示中のページ側で行い、ワーカーの常駐には依存しない。
-const REFRESH_SECONDS = [5, 10];
+const REFRESH_SECONDS = [1, 7];
 const REFRESH_TIME_LABEL = "毎分" + REFRESH_SECONDS.map(second => `${String(second).padStart(2, "0")}秒`).join("と");
 const MONITOR_TIMEOUT_MS = 90_000;
 const CLICK_TIMEOUT_MS = 3_000;

@@ -70,7 +70,7 @@ test("監視を開始すると同じタブでも別タブでも前回の通知�
     const ui = await openPopup({ states });
     assert.equal(ui.toggle.disabled, false);
     assert.equal(ui.toggle.textContent, "監視を開始");
-    assert.match(ui.note.textContent, /毎分05秒と10秒に更新します/);
+    assert.match(ui.note.textContent, /毎分01秒と07秒に更新します/);
     assert.equal(ui.reset, undefined);
     assert.equal(ui.status.textContent, previousTab === 1 ? "「1席」クリック済み" : "停止中");
     assert.match(ui.target.textContent, new RegExp(eventId));
