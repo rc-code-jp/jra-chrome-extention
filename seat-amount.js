@@ -23,6 +23,8 @@ const seatAmount = (() => {
   function cancel() {
     clearTimeout(timer);
     pending = null;
+    // 送信中に停止した場合も、残っている購入不可エラーは共通処理で閉じる。
+    confirmationModals.schedule();
   }
 
   function stop(reason) {
@@ -127,11 +129,11 @@ const seatAmount = (() => {
     }
     if (visible(dialog)) {
       if (target.phase !== "result") return stop("エラー画面が閉じなかったため再試行を中止しました。");
-      const button = seatSelection.retryButton(dialog);
-      if (!button) return stop("対象のエラーと「閉じる」を確認できないため、画面をそのまま残しました。");
+      if (!confirmationModals.closeUnavailable(dialog)) {
+        return stop("対象のエラーと「閉じる」を確認できないため、再試行を中止しました。");
+      }
       target.phase = "closingError";
       trace(target, "購入できない旨のエラーを閉じ、座席一覧の更新を待ちます。");
-      button.click();
       return schedule(target);
     }
     if (target.phase === "result") return schedule(target);
@@ -165,6 +167,10 @@ const seatAmount = (() => {
     }
     try {
       if (target.phase !== "amount") return await checkResult(target);
+      // 送信前からあるエラーを今回の結果と取り違えない。
+      if (confirmationModals.closeUnavailable()) {
+        return stop("「1席」の送信前に購入不可エラーが表示されたため、自動選択を中止しました。");
+      }
       const confirming = confirmationModals.check();
       if (pending !== target) return;
       const { status, link, error, reason, delay } = amountState(target, confirming);
@@ -273,5 +279,5 @@ const seatAmount = (() => {
       trace(pending, settling);
     }
   }, true);
-  return { begin, cancel, userAction, takeRetry };
+  return { begin, cancel, userAction, takeRetry, get active() { return !!pending; } };
 })();

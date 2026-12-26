@@ -211,6 +211,8 @@ test("監視終了後は通知の有無にかかわらず確認モーダルを�
       url: `https://jra-tickets.jp/SeatKindSelect.aspx?event=${eventId}&reception=0920`
     });
     assert.match(ui.note.textContent, /確認モーダルは常に自動で閉じます/);
+    assert.match(ui.note.textContent, /「指定された公演は購入することができません。」も対象です/);
+    assert.match(ui.note.textContent, /手動で開いた席では、席数の選択や再試行はご自身で/);
     assert.equal(ui.reset, undefined);
   }
 });

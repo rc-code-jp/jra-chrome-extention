@@ -1,4 +1,4 @@
-// 確認欄と「次へ進む」は、監視や受付通知の状態にかかわらずここだけで操作する。
+// 監視や受付通知の状態にかかわらず、確認モーダルと指定の購入不可エラーを操作する。
 const confirmationModals = (() => {
   const { only, label, visible, disabled, hitTest } = jraPage;
   const checkbox = 'input[type="checkbox"][x-model="confirmed"]';
@@ -8,6 +8,22 @@ const confirmationModals = (() => {
   const opened = new Map();
   let scheduled = false;
   let suspended = false;
+  let closingDialog;
+
+  // ログアウトなどにも同じダイアログが使われる。表示中の本文とボタンを同じ枠内で照合する。
+  function closeUnavailable(dialog = only(document, "#messageDialog")) {
+    if (suspended || !extensionContext.active() || !visible(dialog) || closingDialog === dialog) return false;
+    const content = only(dialog, "#messageDialogContent");
+    const button = only(dialog, "#messageDialogCloseButton");
+    if (!visible(content) || label(content) !== SEAT_UNAVAILABLE_MESSAGE || !visible(button) ||
+        !button.matches('button[type="button"]') || label(button) !== "閉じる" ||
+        disabled(button) || !hitTest(button)) return false;
+    // 閉じる演出や再描画の途中で同じ表示を二度押さない。
+    closingDialog = dialog;
+    button.click();
+    if (!visible(dialog)) closingDialog = null;
+    return true;
+  }
 
   function isCheckbox(node) {
     return node.matches?.(checkbox) && !!node.closest(popup);
@@ -46,6 +62,9 @@ const confirmationModals = (() => {
   // 自動操作のタイマーからも呼び出し、確認画面が閉じるまでは次の操作を待たせる。
   function check() {
     if (suspended || !extensionContext.active()) return false;
+    if (closingDialog && !visible(closingDialog)) closingDialog = null;
+    // 自動取得中は席数側が送信結果を確認してから閉じる。先に閉じると再試行の契機を失う。
+    if (!seatAmount.active && closeUnavailable()) return true;
     for (const [root, state] of opened) {
       if (!visible(root) || !root.contains(state.input)) opened.delete(root);
     }
@@ -101,11 +120,12 @@ const confirmationModals = (() => {
   window.addEventListener("pagehide", () => {
     suspended = true;
     opened.clear();
+    closingDialog = null;
   });
   window.addEventListener("pageshow", () => {
     suspended = false;
     schedule();
   });
   schedule();
-  return { check, isCheckbox };
+  return { check, isCheckbox, closeUnavailable, schedule };
 })();

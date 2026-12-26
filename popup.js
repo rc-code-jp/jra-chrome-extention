@@ -3,7 +3,8 @@ const message = document.getElementById("message");
 const notificationErrors = document.getElementById("notification-errors");
 const target = document.getElementById("target");
 const note = document.getElementById("note");
-const instructions = `開始時にすぐページを更新し、満席やボタンが無効な間は${REFRESH_TIME_LABEL}に更新します。${note.textContent}`;
+const modalNote = `確認モーダルは常に自動で閉じます。「${SEAT_UNAVAILABLE_MESSAGE}」も対象です。`;
+const instructions = `開始時にすぐページを更新し、満席やボタンが無効な間は${REFRESH_TIME_LABEL}に更新します。${modalNote}${note.textContent}`;
 const resultNote = `「${SEAT_UNAVAILABLE_MESSAGE}」が表示された場合だけ、閉じて最新の空席から選び直します。最初の席数選択から最大${formatDuration(SEAT_AMOUNT_TIMEOUT_MS)}間です。`;
 const noticeNote = `注意事項が完全に閉じてから${formatDuration(SEAT_NOTICE_SETTLE_MS)}待ち、「1席」を自動でクリックします。申込・購入は手動です。`;
 const seatNote = `確認モーダルは常に自動で閉じます。${formatDuration(SEAT_NOTICE_WAIT_MS)}たっても閉じない場合は、ここに確認待ちと表示します。申込・購入は手動です。`;
@@ -63,8 +64,8 @@ async function render() {
   toggle.disabled = busy || (!canStop && !canStart);
   toggle.dataset.action = canStop ? "stop" : "start";
   note.textContent = waitingResult ? resultNote : pendingSeat?.noticeWaiting ? noticeNote : pendingSeat ? seatNote
-    : running || elsewhere ? "確認モーダルは常に自動で閉じます。通知は受付時の1回だけです。"
-    : !ready ? "確認モーダルは常に自動で閉じます。手動で開いた席では、ご自身で席数を選んでください。申込・購入は手動です。"
+    : running || elsewhere ? `${modalNote}通知は受付時の1回だけです。`
+    : !ready ? `${modalNote}手動で開いた席では、席数の選択や再試行はご自身で行ってください。申込・購入は手動です。`
     : instructions;
 }
 

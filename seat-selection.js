@@ -101,16 +101,6 @@ const seatSelection = (() => {
     return { ...match, href, destination: seatPostBackTarget(href) };
   }
 
-  // サイトはログアウトなどにも同じダイアログを使う。指定の文言だけを対象にする。
-  function retryButton(dialog) {
-    const content = only(dialog, "#messageDialogContent");
-    const button = only(dialog, "#messageDialogCloseButton");
-    if (!visible(content) || label(content) !== SEAT_UNAVAILABLE_MESSAGE || !visible(button) ||
-        !button.matches('button[type="button"]') || label(button) !== "閉じる" ||
-        disabled(button) || !hitTest(button)) return null;
-    return button;
-  }
-
   // 一覧が差し替わらず、送信した席数画面が残っているときだけ、同じ行の閉じるラベルを押す。
   function closePrevious({ row, radio, radioId, modal }) {
     if (only(document, "input.modal_open:checked") !== radio || radio.id !== radioId ||
@@ -126,7 +116,7 @@ const seatSelection = (() => {
   }
 
   return {
-    openFirstSeat, eligibleName, sameSeat, amountPanel, oneSeatLink, retryButton, closePrevious,
+    openFirstSeat, eligibleName, sameSeat, amountPanel, oneSeatLink, closePrevious,
     get activating() { return activating; }
   };
 })();
